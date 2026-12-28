@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="MirWAF">
+  <title>MirWAF</title>
+  <defs>
+    <linearGradient id="mw-body" x1="10" y1="6" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6366f1"/>
+      <stop offset="0.55" stop-color="#3b5bfd"/>
+      <stop offset="1" stop-color="#1e3a8a"/>
+    </linearGradient>
+    <linearGradient id="mw-inner" x1="16" y1="12" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="mw-accent" x1="24" y1="24" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a5b4fc"/>
+      <stop offset="0.5" stop-color="#60a5fa"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 4.5 55 13v17.5c0 13.6-9.3 23.6-23 29-13.7-5.4-23-15.4-23-29V13L32 4.5Z" fill="url(#mw-body)"/>
+  <path d="M32 8.6 51.2 15.6v14.9c0 11.3-7.6 19.6-19.2 24.2-11.6-4.6-19.2-12.9-19.2-24.2V15.6L32 8.6Z" fill="url(#mw-inner)" opacity="0.94"/>
+  <path d="M16.5 38.5h8.8l2.6-5.2 3.8 10.4 4.1-12 2.8 6.8h8.9" fill="none" stroke="url(#mw-accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M21 21.5v9.2M21 21.5l11 9.6 11-9.6M43 21.5v9.2" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="43" cy="30.8" r="2" fill="#22d3ee"/>
+</svg>

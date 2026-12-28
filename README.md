@@ -70,6 +70,7 @@ Tombol **Config** pada daftar situs di menu **Sites & Proxy** membuka halaman de
 - Grafik trafik 24 jam, kartu statistik, top penyerang, log terbaru.
 - **Pilihan tema** di menu Pengaturan: **Ikuti Sistem** (default), **Gelap**, atau **Terang**. Preferensi disimpan di browser (`localStorage`), langsung diterapkan tanpa reload, dan saat "Ikuti Sistem" aktif tema mengikuti perubahan preferensi sistem operasi secara real-time. Tema terang memakai CSS variable sehingga seluruh halaman tetap kontras.
 - **Multi-bahasa (i18n)** di menu Pengaturan: **English (default)** dan **Bahasa Indonesia**. Preferensi disimpan di `localStorage` (`waf_lang`) dan seluruh UI (sidebar, halaman, modal, toast, tabel) langsung berganti tanpa reload. Format tanggal/angka mengikuti locale, dan pesan error dari API diterjemahkan otomatis saat bahasa Inggris aktif.
+- **Logo & favicon SVG** (`/static/logo.svg`): logo perisai dengan huruf M dan pulse line, dipakai di halaman login, sidebar, dan sebagai favicon browser.
 - Login JWT (localStorage + cookie HttpOnly), ganti password.
 
 ---

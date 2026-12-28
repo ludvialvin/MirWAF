@@ -6,6 +6,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
 ## [1.0.10] - 2026-12-28
 
 ### Added
+- **Logo MirWAF** berupa SVG (`/static/logo.svg`): perisai dengan huruf M dan pulse line, dipakai di halaman login, sidebar, dan sebagai favicon (`rel="icon"` + `apple-touch-icon`).
 - **AI Assistant** di halaman **Site Config** (diletakkan sebagai section paling bawah, setelah Security):
   - Chat kontekstual dengan provider AI default (OpenAI-compatible), lengkap dengan preset pertanyaan konfigurasi/keamanan, indikator proses, tombol kirim/hapus, dan riwayat per situs di `localStorage`.
   - Konteks situs yang dikirim ke AI: mode WAF, aturan global dan per situs beserta pattern-nya, pengaturan keamanan, status/expiry sertifikat, serta 30 log terbaru. Server juga mengelompokkan request terblokir per method dan rule.
