@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MirWAF — Dashboard</title>
+  <script>
+    /* Terapkan tema sebelum render untuk mencegah kilatan warna.
+       Preferensi: "system" (default) | "dark" | "light". */
+    (function () {
+      try {
+        var pref = localStorage.getItem("waf_theme") || "system";
+        var isLightSystem = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+        var light = pref === "light" || (pref === "system" && isLightSystem);
+        document.documentElement.classList.toggle("light", !!light);
+        document.documentElement.setAttribute("data-theme", pref);
+        var lang = localStorage.getItem("waf_lang") === "id" ? "id" : "en";
+        document.documentElement.setAttribute("lang", lang);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/css/app.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <!-- LOGIN VIEW -->
+  <div id="login-view" class="hidden min-h-screen items-center justify-center p-4">
+    <div class="w-full max-w-sm">
+      <div class="mb-8 text-center">
+        <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-500/15 ring-1 ring-brand-500/30">
+          <svg class="h-8 w-8 text-brand-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4" />
+          </svg>
+        </div>
+        <h1 class="text-2xl font-bold text-white">MirWAF</h1>
+        <p class="mt-1 text-sm text-slate-400" data-i18n="Web Application Firewall Dashboard">Web Application Firewall Dashboard</p>
+      </div>
+      <form id="login-form" class="card p-6 space-y-4">
+        <div>
+          <label class="label">Username</label>
+          <input id="login-username" class="input" autocomplete="username" placeholder="admin" required />
+        </div>
+        <div>
+          <label class="label" data-i18n="Password">Password</label>
+          <input id="login-password" class="input" type="password" autocomplete="current-password" placeholder="••••••••" required />
+        </div>
+        <div id="login-error" class="hidden rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-300 ring-1 ring-rose-500/30"></div>
+        <button type="submit" class="btn-primary w-full" data-i18n="Sign in">Sign in</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- APP VIEW -->
+  <div id="app-view" class="hidden">
+    <div class="flex min-h-screen">
+      <!-- Sidebar -->
+      <aside id="sidebar" class="fixed inset-y-0 left-0 z-30 flex w-64 -translate-x-full flex-col border-r border-slate-800 bg-slate-950 transition-transform lg:translate-x-0">
+        <div class="flex h-16 items-center gap-3 border-b border-slate-800 px-5">
+          <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-500/15 ring-1 ring-brand-500/30">
+            <svg class="h-5 w-5 text-brand-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z" />
+            </svg>
+          </div>
+          <div>
+            <div class="text-sm font-bold text-white">MirWAF</div>
+            <div class="text-[10px] uppercase tracking-widest text-slate-500">Security Console</div>
+          </div>
+        </div>
+        <nav class="flex-1 space-y-1 overflow-y-auto p-3">
+          <div class="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-widest text-slate-600" data-i18n="Monitoring">Monitoring</div>
+          <a href="#/dashboard" data-nav="dashboard" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M4 13h6V4H4v9zm10 7h6v-9h-6v9zM4 20h6v-4H4v4zm10-11h6V4h-6v5z"/></svg>
+            <span data-i18n="Dashboard">Dashboard</span>
+          </a>
+          <a href="#/logs" data-nav="logs" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10"/></svg>
+            <span data-i18n="Request Logs">Request Logs</span>
+          </a>
+          <div class="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-widest text-slate-600" data-i18n="Security">Security</div>
+          <a href="#/sites" data-nav="sites" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+            <span data-i18n="Sites &amp; Proxy">Sites &amp; Proxy</span>
+          </a>
+          <a href="#/rules" data-nav="rules" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <span data-i18n="WAF Rules">WAF Rules</span>
+          </a>
+          <a href="#/iprules" data-nav="iprules" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <span data-i18n="IP Rules">IP Rules</span>
+          </a>
+          <a href="#/cve" data-nav="cve" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01M5.07 19h13.86a2 2 0 001.74-3L13.74 4a2 2 0 00-3.48 0L3.33 16a2 2 0 001.74 3z"/></svg>
+            <span data-i18n="CVE Feed">CVE Feed</span>
+          </a>
+          <div class="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-widest text-slate-600" data-i18n="Infrastructure">Infrastructure</div>
+          <a href="#/ssl" data-nav="ssl" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+            <span data-i18n="SSL &amp; Certificates">SSL &amp; Certificates</span>
+          </a>
+          <a href="#/letsencrypt" data-nav="letsencrypt" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12a3 3 0 116 0 3 3 0 01-6 0zm-6 0a9 9 0 1118 0 9 9 0 01-18 0z"/></svg>
+            <span data-i18n="Let's Encrypt">Let's Encrypt</span>
+          </a>
+          <a href="#/cloudflare" data-nav="cloudflare" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M3 15a4 4 0 014-4 5.5 5.5 0 0110.6-1.5A4.5 4.5 0 0117 18H7a4 4 0 01-4-3z"/></svg>
+            <span data-i18n="Cloudflare">Cloudflare</span>
+          </a>
+          <div class="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-widest text-slate-600" data-i18n="Intelligence">Intelligence</div>
+          <a href="#/ai" data-nav="ai" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M12 2a4 4 0 00-4 4v1a4 4 0 00-1 7.87V16a4 4 0 008 0v-1.13A4 4 0 0014 7V6a4 4 0 00-2-4z"/></svg>
+            <span data-i18n="AI Monitoring">AI Monitoring</span>
+          </a>
+          <div class="px-3 pb-1 pt-4 text-[10px] font-semibold uppercase tracking-widest text-slate-600" data-i18n="System">System</div>
+          <a href="#/applog" data-nav="applog" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+            <span data-i18n="App Log">App Log</span>
+          </a>
+          <a href="#/settings" data-nav="settings" class="nav-link">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317a1 1 0 011.35-.936l1.42.51a1 1 0 01.65 1.01l-.06 1.21a1 1 0 00.42.88l.5.29a1 1 0 001.02 0l.5-.29a1 1 0 011.19.13l1.03 1.03a1 1 0 01.13 1.19l-.29.5a1 1 0 000 1.02l.29.5a1 1 0 01-.13 1.19l-1.03 1.03a1 1 0 01-1.19.13l-.5-.29a1 1 0 00-1.02 0l-.5.29a1 1 0 00-.42.88l.06 1.21a1 1 0 01-.65 1.01l-1.42.51a1 1 0 01-1.35-.94V17a1 1 0 00-.42-.82l-.5-.29a1 1 0 00-1.02 0l-.5.29a1 1 0 01-1.19-.13l-1.03-1.03a1 1 0 01-.13-1.19l.29-.5a1 1 0 000-1.02l-.29-.5a1 1 0 01.13-1.19l1.03-1.03a1 1 0 011.19-.13l.5.29a1 1 0 001.02 0l.5-.29a1 1 0 00.42-.88l-.06-1.21z"/><circle cx="12" cy="12" r="2.5"/></svg>
+            <span data-i18n="Settings">Settings</span>
+          </a>
+        </nav>
+        <div class="border-t border-slate-800 p-3">
+          <div class="mb-2 flex items-center gap-3 rounded-lg bg-slate-900 px-3 py-2">
+            <div class="flex h-8 w-8 items-center justify-center rounded-full bg-brand-500/20 text-xs font-bold text-brand-300" id="user-avatar">A</div>
+            <div class="min-w-0 flex-1">
+              <div id="user-name" class="truncate text-sm font-medium text-white">admin</div>
+              <div class="text-[11px] text-slate-500">Administrator</div>
+            </div>
+          </div>
+          <button id="logout-btn" class="btn-ghost w-full justify-start text-sm">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h6a2 2 0 012 2v1"/></svg>
+            <span data-i18n="Sign out">Sign out</span>
+          </button>
+        </div>
+      </aside>
+
+      <div id="sidebar-backdrop" class="fixed inset-0 z-20 hidden bg-black/60 lg:hidden"></div>
+
+      <!-- Main -->
+      <div class="flex min-w-0 flex-1 flex-col lg:pl-64">
+        <header class="sticky top-0 z-10 flex h-16 items-center gap-3 border-b border-slate-800 bg-slate-950/80 px-4 backdrop-blur lg:px-8">
+          <button id="menu-toggle" class="btn-ghost p-2 lg:hidden" aria-label="Menu">
+            <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <h1 id="page-title" class="text-lg font-semibold text-white">Dashboard</h1>
+          <div class="ml-auto flex items-center gap-2">
+            <span id="waf-mode-badge" class="badge-blue">mode: -</span>
+            <button id="refresh-btn" class="btn-secondary btn-xs" data-i18n="Refresh">Refresh</button>
+          </div>
+        </header>
+        <main id="content" class="flex-1 p-4 lg:p-8"></main>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL -->
+  <div id="modal-root" class="hidden"></div>
+  <!-- TOAST -->
+  <div id="toast-root" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2"></div>
+
+  <script src="/static/js/i18n.js"></script>
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/app.js"></script>
+  <script src="/static/js/pages.js"></script>
+  <script src="/static/js/pages2.js"></script>
+</body>
+</html>

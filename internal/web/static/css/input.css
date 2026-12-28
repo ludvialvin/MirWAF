@@ -1,0 +1,151 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+
+    /* Slate (permukaan, border, teks) — nilai default tema gelap */
+    --c-slate-50: 248 250 252;
+    --c-slate-100: 241 245 249;
+    --c-slate-200: 226 232 240;
+    --c-slate-300: 203 213 225;
+    --c-slate-400: 148 163 184;
+    --c-slate-500: 100 116 139;
+    --c-slate-600: 71 85 105;
+    --c-slate-700: 51 65 85;
+    --c-slate-800: 30 41 59;
+    --c-slate-900: 15 23 42;
+    --c-slate-950: 2 6 23;
+
+    /* Brand */
+    --c-brand-50: 238 244 255;
+    --c-brand-100: 220 231 255;
+    --c-brand-200: 185 206 255;
+    --c-brand-300: 138 171 255;
+    --c-brand-400: 92 132 255;
+    --c-brand-500: 59 91 253;
+    --c-brand-600: 42 63 232;
+    --c-brand-700: 35 47 208;
+    --c-brand-800: 33 42 168;
+    --c-brand-900: 32 43 133;
+
+    /* Aksen teks */
+    --c-rose-300: 253 164 175;
+    --c-emerald-300: 110 231 183;
+    --c-amber-200: 253 230 138;
+    --c-amber-300: 252 211 77;
+    --c-sky-300: 125 211 252;
+    --c-violet-300: 196 181 253;
+  }
+
+  /* Tema terang: ramp slate dibalik (latar terang, teks gelap) dan teks
+     aksen digelapkan agar tetap kontras di atas permukaan terang. */
+  html.light {
+    color-scheme: light;
+
+    --c-slate-50: 248 250 252;
+    --c-slate-100: 15 23 42;
+    --c-slate-200: 30 41 59;
+    --c-slate-300: 51 65 85;
+    --c-slate-400: 71 85 105;
+    --c-slate-500: 100 116 139;
+    --c-slate-600: 100 116 139;
+    --c-slate-700: 203 213 225;
+    --c-slate-800: 226 232 240;
+    --c-slate-900: 255 255 255;
+    --c-slate-950: 241 245 249;
+
+    --c-brand-200: 30 64 175;
+    --c-brand-300: 29 78 216;
+    --c-brand-400: 37 99 235;
+
+    --c-rose-300: 190 18 60;
+    --c-emerald-300: 4 120 87;
+    --c-amber-200: 146 64 14;
+    --c-amber-300: 180 83 9;
+    --c-sky-300: 3 105 161;
+    --c-violet-300: 109 40 217;
+  }
+
+  html { @apply antialiased; }
+  body { @apply bg-slate-950 text-slate-100; }
+
+  /* Di mode terang, teks `text-white` (judul & nilai) menjadi gelap agar
+     terbaca. Tombol berwarna memakai warna putih hasil @apply tidak terpengaruh. */
+  html.light .text-white { color: rgb(15 23 42); }
+  /* Toast punya latar berwarna (emerald/rose/amber/slate) sehingga tetap putih. */
+  html.light #toast-root > div { color: #fff; }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-slate-800 bg-slate-900/70 shadow-lg shadow-black/20;
+  }
+  .card-header {
+    @apply flex items-center justify-between gap-3 border-b border-slate-800 px-5 py-4;
+  }
+  .card-title { @apply text-sm font-semibold tracking-wide text-slate-200; }
+  .card-body { @apply p-5; }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition
+           focus:outline-none focus:ring-2 focus:ring-brand-500/50 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary { @apply btn bg-brand-500 text-white hover:bg-brand-400; }
+  .btn-secondary { @apply btn border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700; }
+  .btn-danger { @apply btn bg-rose-600 text-white hover:bg-rose-500; }
+  .btn-ghost { @apply btn text-slate-300 hover:bg-slate-800; }
+  .btn-xs { @apply px-2.5 py-1 text-xs; }
+
+  .input, .select, .textarea {
+    @apply w-full rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-sm text-slate-100
+           placeholder-slate-500 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500;
+  }
+  .label { @apply mb-1 block text-xs font-medium uppercase tracking-wide text-slate-400; }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold;
+  }
+  .badge-green { @apply badge bg-emerald-500/15 text-emerald-300; }
+  .badge-red { @apply badge bg-rose-500/15 text-rose-300; }
+  .badge-amber { @apply badge bg-amber-500/15 text-amber-300; }
+  .badge-blue { @apply badge bg-sky-500/15 text-sky-300; }
+  .badge-slate { @apply badge bg-slate-500/20 text-slate-300; }
+  .badge-purple { @apply badge bg-violet-500/15 text-violet-300; }
+
+  .table { @apply w-full text-left text-sm; }
+  .table th {
+    @apply whitespace-nowrap border-b border-slate-800 px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-400;
+  }
+  .table td { @apply border-b border-slate-800/70 px-4 py-3 align-top text-slate-200; }
+  .table tr:last-child td { @apply border-b-0; }
+
+  .nav-link {
+    @apply flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-400 transition hover:bg-slate-800/70 hover:text-slate-100;
+  }
+  .nav-link.active { @apply bg-brand-500/15 text-brand-200 ring-1 ring-inset ring-brand-500/30; }
+
+  .modal-backdrop { @apply fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/70 p-4 backdrop-blur-sm sm:p-8; }
+  .modal-panel { @apply my-4 w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-900 shadow-2xl; }
+  .modal-panel-wide { @apply max-w-4xl; }
+
+  .stat-value { @apply mt-1 text-3xl font-semibold tracking-tight; }
+  .stat-label { @apply text-xs font-medium uppercase tracking-wider text-slate-400; }
+
+  .spinner {
+    @apply inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-600 border-t-brand-400;
+  }
+}
+
+/* Scrollbar halus */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { @apply rounded bg-slate-700; }
+::-webkit-scrollbar-track { @apply bg-transparent; }
+
+/* Bar chart sederhana */
+.bar-track { @apply relative flex h-28 items-end gap-1 overflow-hidden rounded-lg bg-slate-950/50 p-2; }
+.bar-col { @apply flex h-full flex-1 flex-col justify-end; }
+.bar-total { @apply rounded-t bg-brand-500/30; }
+.bar-blocked { @apply rounded-t bg-rose-500; }

@@ -1,0 +1,12 @@
+{
+  "name": "mirwaf-dashboard",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build:css": "tailwindcss -i ./internal/web/static/css/input.css -o ./internal/web/static/css/app.css --minify",
+    "watch:css": "tailwindcss -i ./internal/web/static/css/input.css -o ./internal/web/static/css/app.css --watch"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}

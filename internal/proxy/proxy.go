@@ -1,0 +1,461 @@
+// Package proxy mengimplementasikan reverse proxy multi-backend dengan
+// terminasi TLS opsional, load balancing round-robin + health check,
+// serta middleware WAF (logging, block, challenge).
+package proxy
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"mirwaf/internal/model"
+	"mirwaf/internal/store"
+	"mirwaf/internal/waf"
+)
+
+// siteRouter memegang proxy per domain/site beserta backend round-robin.
+type siteRouter struct {
+	site     model.Site
+	security model.SiteSecurity
+	backends []*backend
+	rr       uint64
+}
+
+type backend struct {
+	url     string
+	target  *url.URL
+	proxy   *httputil.ReverseProxy
+	weight  int
+	healthy atomic.Bool
+}
+
+// Manager mengelola semua site proxy dan listener HTTP/HTTPS.
+type Manager struct {
+	store         *store.Store
+	engine        *waf.Engine
+	mu            sync.RWMutex
+	routes        map[string]*siteRouter // host (lowercase, tanpa port) -> router
+	defaultRoute  *siteRouter
+	tlsConfig     *tls.Config
+	certManager   CertProvider
+	blockRedirect bool
+	logf          func(string, ...interface{})
+}
+
+// CertProvider menyediakan sertifikat TLS terkelola (dari menu SSL).
+type CertProvider interface {
+	// GetCertificate mengembalikan sertifikat untuk SNI hostname (bila ada).
+	GetCertificate(host string) (*tls.Certificate, error)
+}
+
+// NewManager membuat Manager proxy dan memuat site dari store.
+func NewManager(st *store.Store, engine *waf.Engine) (*Manager, error) {
+	m := &Manager{
+		store:  st,
+		engine: engine,
+		routes: map[string]*siteRouter{},
+		logf:   log.Printf,
+	}
+	if err := m.Reload(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// SetCertProvider memasang provider sertifikat TLS (biasanya dari paket ssl).
+func (m *Manager) SetCertProvider(p CertProvider) { m.certManager = p }
+
+// Reload memuat ulang seluruh site dari database.
+func (m *Manager) Reload() error {
+	sites, err := m.store.ListSites()
+	if err != nil {
+		return err
+	}
+	routes := map[string]*siteRouter{}
+	security, err := m.store.ListSiteSecurity()
+	if err != nil {
+		return err
+	}
+	for _, s := range sites {
+		r := m.buildRouter(s, security[s.ID])
+		host := normalizeHost(s.Domain)
+		routes[host] = r
+		// dukung www. otomatis bila domain apex.
+		if !strings.HasPrefix(host, "www.") {
+			routes["www."+host] = r
+		}
+	}
+	m.mu.Lock()
+	m.routes = routes
+	m.mu.Unlock()
+	return nil
+}
+
+func normalizeHost(h string) string {
+	h = strings.ToLower(strings.TrimSpace(h))
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
+	}
+	return h
+}
+
+func (m *Manager) buildRouter(s model.Site, sec model.SiteSecurity) *siteRouter {
+	r := &siteRouter{site: s, security: sec}
+	for _, up := range s.Upstreams {
+		raw := strings.TrimSpace(up.URL)
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		b := &backend{url: raw, target: u, weight: up.Weight}
+		if b.weight <= 0 {
+			b.weight = 1
+		}
+		b.healthy.Store(true)
+		b.proxy = newReverseProxy(u)
+		r.backends = append(r.backends, b)
+	}
+	return r
+}
+
+// ServeHTTP menangani request yang masuk: memilih site berdasarkan Host,
+// menjalankan WAF, lalu meneruskan ke backend.
+func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	host := normalizeHost(r.Host)
+	m.mu.RLock()
+	router, ok := m.routes[host]
+	// fallback pencocokan wildcard/subdomain? pakai domain exact dulu.
+	m.mu.RUnlock()
+	if !ok || router == nil {
+		// Bila hanya ada satu site dan request berasal dari domain tak terdaftar,
+		// catat dan tolak soft dengan 421.
+		http.Error(w, "421 Misdirected Request: domain tidak terdaftar", http.StatusMisdirectedRequest)
+		return
+	}
+
+	start := time.Now()
+	ip := waf.ClientIP(r)
+	headers := securityHeaders(router.security)
+	applyHeaderMap(w.Header(), headers)
+
+	// Redirect HTTP->HTTPS jika force_https dan bukan TLS.
+	if router.site.ForceHTTPS && r.TLS == nil {
+		u := *r.URL
+		u.Scheme = "https"
+		u.Host = router.site.Domain
+		http.Redirect(w, r, u.String(), http.StatusPermanentRedirect)
+		return
+	}
+
+	// Maintenance mode: tolak semua trafik situs dengan 503.
+	if router.security.MaintenanceMode {
+		match := waf.Match{
+			Blocked: true, Action: "block", RuleID: "SITE-MAINTENANCE",
+			RuleName: "Maintenance Mode", Severity: "medium", Reason: "Situs dalam mode pemeliharaan",
+		}
+		status := http.StatusServiceUnavailable
+		w.Header().Set("Retry-After", "3600")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"error":"Service temporarily unavailable (maintenance mode)"}`))
+		m.recordRequest(router, r, ip, start, status, match)
+		m.logf("[site] maintenance %s %s %s dari %s", r.Method, router.site.Domain, r.URL.Path, ip)
+		return
+	}
+
+	match := m.engine.InspectForSite(r, router.site.ID, router.site.WAFMode)
+
+	status := 0
+	if match.Blocked {
+		status = http.StatusForbidden
+		if match.Action == "challenge" {
+			status = http.StatusTooManyRequests
+		}
+		m.writeBlock(w, r, match)
+	} else {
+		backend := router.pickBackend()
+		if backend == nil {
+			status = http.StatusBadGateway
+			http.Error(w, "502 Bad Gateway: tidak ada backend tersedia", http.StatusBadGateway)
+		} else {
+			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, headers: headers}
+			backend.proxy.ServeHTTP(rec, r)
+			status = rec.status
+		}
+	}
+
+	// Log request.
+	m.recordRequest(router, r, ip, start, status, match)
+
+	if match.Blocked {
+		m.logf("[WAF] BLOCK %s %s %s dari %s (rule %s)", r.Method, router.site.Domain, r.URL.Path, ip, match.RuleID)
+	}
+}
+
+// recordRequest menyimpan satu baris log trafik untuk situs.
+func (m *Manager) recordRequest(router *siteRouter, r *http.Request, ip string, start time.Time, status int, match waf.Match) {
+	entry := &model.RequestLog{
+		SiteID:    router.site.ID,
+		Domain:    router.site.Domain,
+		IP:        ip,
+		Method:    r.Method,
+		Path:      r.URL.Path,
+		Status:    status,
+		Action:    actionName(match),
+		RuleID:    match.RuleID,
+		RuleName:  match.RuleName,
+		Severity:  match.Severity,
+		UserAgent: r.UserAgent(),
+		LatencyMS: int(time.Since(start).Milliseconds()),
+	}
+	_ = m.store.InsertRequestLog(entry)
+}
+
+// statusRecorder menangkap status code respons untuk logging.
+type statusRecorder struct {
+	http.ResponseWriter
+	status  int
+	wrote   bool
+	headers map[string]string
+}
+
+func (s *statusRecorder) applyHeaders() {
+	for k, v := range s.headers {
+		s.ResponseWriter.Header().Set(k, v)
+	}
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.applyHeaders()
+	if !s.wrote {
+		s.status = code
+		s.wrote = true
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	s.applyHeaders()
+	if !s.wrote {
+		s.wrote = true
+	}
+	return s.ResponseWriter.Write(p)
+}
+
+// Hijack memungkinkan protokol upgrade (websocket) bila dibutuhkan.
+func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := s.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("hijack tidak didukung")
+	}
+	return h.Hijack()
+}
+
+func actionName(m waf.Match) string {
+	if m.Action == "" {
+		return "allow"
+	}
+	return m.Action
+}
+
+func (m *Manager) writeBlock(w http.ResponseWriter, r *http.Request, match waf.Match) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-WAF-Blocked", "1")
+	code := http.StatusForbidden
+	if match.Action == "challenge" {
+		code = http.StatusTooManyRequests
+	}
+	w.WriteHeader(code)
+	// body minimal, tidak membocorkan detail internal.
+	_, _ = w.Write([]byte(`{"error":"Request blocked by WAF","rule":"` + match.RuleID + `"}`))
+}
+
+// securityHeaders menyusun header keamanan sesuai pengaturan situs.
+func securityHeaders(sec model.SiteSecurity) map[string]string {
+	headers := map[string]string{}
+	if sec.SecurityHeaders {
+		headers["X-Content-Type-Options"] = "nosniff"
+		headers["X-Frame-Options"] = "DENY"
+		headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+		headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+		headers["X-Permitted-Cross-Domain-Policies"] = "none"
+	}
+	if sec.HSTS {
+		headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+	}
+	if csp := strings.TrimSpace(sec.CSP); csp != "" {
+		headers["Content-Security-Policy"] = csp
+	}
+	return headers
+}
+
+func applyHeaderMap(dst http.Header, headers map[string]string) {
+	for k, v := range headers {
+		dst.Set(k, v)
+	}
+}
+
+// pickBackend memilih backend secara weighted round robin di antara yang healthy.
+func (r *siteRouter) pickBackend() *backend {
+	var healthy []*backend
+	for _, b := range r.backends {
+		if b.healthy.Load() {
+			healthy = append(healthy, b)
+		}
+	}
+	if len(healthy) == 0 {
+		return nil
+	}
+	// weighted round robin sederhana: rasio terhadap total weight
+	total := 0
+	for _, b := range healthy {
+		total += b.weight
+	}
+	n := int(atomic.AddUint64(&r.rr, 1)-1) % total
+	acc := 0
+	for _, b := range healthy {
+		acc += b.weight
+		if n < acc {
+			return b
+		}
+	}
+	return healthy[0]
+}
+
+func newReverseProxy(target *url.URL) *httputil.ReverseProxy {
+	p := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.SetXForwarded()
+			pr.Out.Host = target.Host
+		},
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: (&net.Dialer{
+				Timeout:   10 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			MaxIdleConns:          100,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Printf("[proxy] error upstream %s: %v", target, err)
+			http.Error(w, "502 Bad Gateway", http.StatusBadGateway)
+		},
+	}
+	return p
+}
+
+// StartHealthCheck menjalankan TCP probe berkala ke seluruh backend.
+// Backend yang gagal tersambung ditandai unhealthy dan dilewati oleh
+// load balancer sampai kembali sehat.
+func (m *Manager) StartHealthCheck(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				m.healthCheck()
+			}
+		}
+	}()
+}
+
+func (m *Manager) healthCheck() {
+	m.mu.RLock()
+	routers := make([]*siteRouter, 0, len(m.routes))
+	seen := map[*siteRouter]bool{}
+	for _, r := range m.routes {
+		if !seen[r] {
+			seen[r] = true
+			routers = append(routers, r)
+		}
+	}
+	m.mu.RUnlock()
+
+	for _, r := range routers {
+		for _, b := range r.backends {
+			addr := b.target.Host
+			if _, _, err := net.SplitHostPort(addr); err != nil {
+				if b.target.Scheme == "https" {
+					addr = net.JoinHostPort(addr, "443")
+				} else {
+					addr = net.JoinHostPort(addr, "80")
+				}
+			}
+			conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+			if err != nil {
+				if b.healthy.Swap(false) {
+					m.logf("[health] backend %s tidak sehat: %v", b.url, err)
+				}
+				continue
+			}
+			_ = conn.Close()
+			if !b.healthy.Swap(true) {
+				m.logf("[health] backend %s kembali sehat", b.url)
+			}
+		}
+	}
+}
+
+// Listener memperbaiki alamat untuk ListenAndServe.
+func (m *Manager) StartHTTP(addr string) error {
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           m,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	return srv.ListenAndServe()
+}
+
+// StartHTTPS menjalankan listener TLS dengan GetCertificate dinamis.
+func (m *Manager) StartHTTPS(addr string) error {
+	if m.certManager == nil {
+		return errors.New("cert provider belum diset")
+	}
+	m.tlsConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"http/1.1"},
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := m.certManager.GetCertificate(hello.ServerName)
+			if err != nil || cert == nil {
+				return nil, errors.New("sertifikat tidak ditemukan untuk " + hello.ServerName)
+			}
+			return cert, nil
+		},
+	}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           m,
+		TLSConfig:         m.tlsConfig,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	return srv.ListenAndServeTLS("", "")
+}

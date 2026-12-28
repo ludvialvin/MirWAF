@@ -1,0 +1,30 @@
+# Konfigurasi air (https://github.com/air-verse/air) untuk auto-reload saat
+# pengembangan. Pasang sekali: go install github.com/air-verse/air@latest
+# Lalu jalankan dari root proyek: WAF_DEV_STATIC=true air
+#
+# Dengan WAF_DEV_STATIC=true, template & aset statis dibaca langsung dari disk
+# sehingga perubahan HTML/CSS/JS tidak butuh restart Go. air hanya memantau
+# file .go: membangun ulang binary lalu me-restart server.
+
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o ./tmp/mirwaf-dev ./cmd/mirwaf"
+  bin = "./tmp/mirwaf-dev"
+  delay = 500
+  exclude_dir = ["tmp", "node_modules", "data", ".git", "internal/web/static", "internal/web/templates"]
+  exclude_regex = ["_test\\.go$"]
+  include_ext = ["go"]
+  kill_delay = "1s"
+  stop_on_error = true
+
+[log]
+  time = true
+
+[misc]
+  clean_on_exit = true
+
+[screen]
+  clear_on_rebuild = false
+  keep_scroll = true
