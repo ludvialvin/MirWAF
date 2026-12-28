@@ -145,6 +145,39 @@ type AIInsight struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
+// AIReport adalah laporan yang dihasilkan agen AI untuk satu jendela
+// pemantauan. ContentJSON berisi narasi dan detail terstruktur.
+type AIReport struct {
+	ID          int64     `json:"id"`
+	Kind        string    `json:"kind"` // interval|daily|weekly|on_demand
+	PeriodStart time.Time `json:"period_start"`
+	PeriodEnd   time.Time `json:"period_end"`
+	Status      string    `json:"status"` // ready|error
+	Severity    string    `json:"severity"`
+	Title       string    `json:"title"`
+	Summary     string    `json:"summary"`
+	ContentJSON string    `json:"content_json"`
+	ProviderID  int64     `json:"provider_id"`
+	Model       string    `json:"model"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// AgentAction adalah rekomendasi tindakan dari agen yang menunggu persetujuan
+// admin. Status: pending|approved|rejected|failed.
+type AgentAction struct {
+	ID        int64     `json:"id"`
+	ReportID  int64     `json:"report_id"`
+	SiteID    int64     `json:"site_id,omitempty"`
+	Kind      string    `json:"kind"` // ip_block|waf_monitor|rule_disable|other
+	Title     string    `json:"title"`
+	Detail    string    `json:"detail"`
+	Params    string    `json:"params"` // JSON payload
+	Status    string    `json:"status"`
+	Result    string    `json:"result"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
 type CVEFeed struct {
 	ID          int64      `json:"id"`
 	CVEID       string     `json:"cve_id"`

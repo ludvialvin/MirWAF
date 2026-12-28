@@ -197,6 +197,35 @@ func (s *Store) migrate() error {
 			created_at DATETIME NOT NULL
 		)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_cve_feed_id ON cve_feeds(cve_id)`,
+		`CREATE TABLE IF NOT EXISTS ai_reports (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL DEFAULT 'interval',
+			period_start DATETIME NOT NULL,
+			period_end DATETIME NOT NULL,
+			status TEXT NOT NULL DEFAULT 'ready',
+			severity TEXT NOT NULL DEFAULT 'info',
+			title TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			content_json TEXT NOT NULL DEFAULT '{}',
+			provider_id INTEGER NOT NULL DEFAULT 0,
+			model TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_ai_reports_created ON ai_reports(created_at)`,
+		`CREATE TABLE IF NOT EXISTS agent_actions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			report_id INTEGER NOT NULL DEFAULT 0,
+			site_id INTEGER NOT NULL DEFAULT 0,
+			kind TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			detail TEXT NOT NULL DEFAULT '',
+			params TEXT NOT NULL DEFAULT '{}',
+			status TEXT NOT NULL DEFAULT 'pending', -- pending|approved|rejected|failed
+			result TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status)`,
 	}
 	for _, stmt := range schema {
 		if _, err := s.db.Exec(stmt); err != nil {

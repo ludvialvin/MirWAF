@@ -341,13 +341,19 @@
   App.register("ai", {
     async render(root) {
       const load = async () => {
-        const [provData, status, insightsData] = await Promise.all([
+        const [provData, status, insightsData, agentStatus, reportsData, actionsData] = await Promise.all([
           Api.get("/api/ai/providers"),
           Api.get("/api/ai/monitor/status"),
           Api.get("/api/ai/insights"),
+          Api.get("/api/agent/status").catch(() => ({})),
+          Api.get("/api/reports?limit=15").catch(() => ({ reports: [] })),
+          Api.get("/api/agent/actions?status=pending&limit=15").catch(() => ({ actions: [] })),
         ]);
         const providers = provData.providers || [];
         const insights = insightsData.insights || [];
+        const reports = reportsData.reports || [];
+        const pendingActions = actionsData.actions || [];
+        const agentOn = agentStatus.enabled !== undefined ? !!agentStatus.enabled : !!agentStatus.running;
         const monitorOn = status.enabled !== undefined ? !!status.enabled : !!status.running;
 
         const provRows = providers.map((p) => `
@@ -385,6 +391,49 @@
             </div>
           </div>`).join("") || `<p class="text-sm text-slate-500">${h(t("No insights yet. Run an analysis or wait for periodic monitoring."))}</p>`;
 
+        const reportRows = reports.map((rp) => {
+          const sevCls = rp.severity === "critical" || rp.severity === "high" ? "badge-red"
+            : rp.severity === "medium" ? "badge-amber" : rp.severity === "low" ? "badge-blue" : "badge-slate";
+          return `<tr>
+            <td class="whitespace-nowrap text-xs text-slate-400">${h(fmtTime(rp.created_at))}</td>
+            <td class="text-xs">${h(rp.kind)}</td>
+            <td><span class="badge ${sevCls}">${h(rp.severity || "info")}</span></td>
+            <td><div class="max-w-[380px] text-sm text-slate-200">${h(rp.title)}</div></td>
+            <td class="text-xs text-slate-400">${h(rp.model || "-")}</td>
+            <td>
+              <div class="flex flex-wrap gap-1">
+                <button class="btn-secondary btn-xs" data-report-view="${rp.id}">${h(t("View"))}</button>
+                <button class="btn-danger btn-xs" data-report-del="${rp.id}">${h(t("Delete"))}</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join("") || `<tr><td colspan="6" class="py-6 text-center text-slate-500">${h(t("No reports yet."))}</td></tr>`;
+
+        const actionCards = pendingActions.map((a) => {
+          let params = {};
+          try { params = JSON.parse(a.params || "{}") || {}; } catch (e) { params = {}; }
+          const needsSite = a.kind === "waf_mode_monitor" || a.kind === "waf_monitor" || a.kind === "rule_disable";
+          const needsRule = a.kind === "rule_disable";
+          const needsIP = a.kind === "ip_block";
+          const blocked = (needsSite && !a.site_id) || (needsRule && !params.rule_id) || (needsIP && !params.ip);
+          return `
+          <div class="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="badge-amber">${h(t("Pending approval"))}</span>
+              <span class="badge-slate">${h(a.kind)}</span>
+              ${a.site_id ? `<span class="badge-slate">${h(t("Site #{id}", { id: a.site_id }))}</span>` : ""}
+              <span class="ml-auto text-[11px] text-slate-500">${h(fmtTime(a.created_at))}</span>
+            </div>
+            <div class="mt-1.5 text-sm font-medium text-white">${h(a.title)}</div>
+            <div class="mt-1 text-xs text-slate-400">${h(a.detail)}</div>
+            ${blocked ? `<div class="mt-2 text-[11px] text-amber-300">${h(t("This proposal is missing a required parameter and cannot be applied automatically."))}</div>` : ""}
+            <div class="mt-2 flex gap-2">
+              <button class="btn-primary btn-xs" data-action-approve="${a.id}" ${blocked ? "disabled" : ""}>${h(t("Approve & Apply"))}</button>
+              <button class="btn-secondary btn-xs" data-action-reject="${a.id}">${h(t("Reject"))}</button>
+            </div>
+          </div>`;
+        }).join("") || `<p class="text-sm text-slate-500">${h(t("No actions awaiting approval."))}</p>`;
+
         root.innerHTML = `
           <div class="grid grid-cols-1 gap-6 xl:grid-cols-3">
             <div class="card xl:col-span-2">
@@ -420,6 +469,48 @@
                 <button id="run-ai" class="btn-primary w-full">${h(t("Run Analysis Now"))}</button>
                 <p class="text-[11px] text-slate-500">${h(t("Periodic monitoring analyzes the last 24 hours of WAF logs, detects anomalies (block spikes per IP, frequently triggered rules), then asks the default AI provider for a summary."))}</p>
               </div>
+            </div>
+          </div>
+          <div class="mt-6 space-y-6">
+            <div class="grid grid-cols-1 gap-6 xl:grid-cols-3">
+              <div class="card xl:col-span-2">
+                <div class="card-header flex-wrap gap-2">
+                  <span class="card-title">${h(t("Operations Agent Reports"))}</span>
+                  <button id="run-report" class="btn-primary btn-xs">${h(t("Run Report Now"))}</button>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="table">
+                    <thead><tr><th>${h(t("Time"))}</th><th>${h(t("Kind"))}</th><th>${h(t("Severity"))}</th><th>${h(t("Title"))}</th><th>Model</th><th>${h(t("Action"))}</th></tr></thead>
+                    <tbody>${reportRows}</tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-header"><span class="card-title">${h(t("Operations Agent"))}</span></div>
+                <div class="card-body space-y-3 text-sm">
+                  <div class="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2.5">
+                    <div>
+                      <div class="font-medium text-slate-200">${h(t("Active Server Monitoring"))}</div>
+                      <div class="text-[11px] text-slate-500">${h(agentOn ? t("Agent is collecting metrics and producing reports") : t("Disabled — enable the agent to collect metrics and produce reports"))}</div>
+                    </div>
+                    <button id="agent-toggle" type="button" role="switch" aria-checked="${agentOn ? "true" : "false"}" aria-label="${h(t("Enable or disable the operations agent"))}"
+                      class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-60 ${agentOn ? "bg-emerald-500" : "bg-slate-700"}">
+                      <span class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${agentOn ? "translate-x-6" : "translate-x-1"}"></span>
+                    </button>
+                  </div>
+                  <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Status"))}</span>
+                    <span class="badge ${agentStatus.running ? "badge-green" : "badge-slate"}">${h(agentStatus.running ? t("running") : t("stopped"))}</span></div>
+                  <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Interval"))}</span><span class="text-slate-200">${h(t("{n} seconds", { n: agentStatus.interval || "-" }))}</span></div>
+                  <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Retention"))}</span><span class="text-slate-200">${h(t("{n} days", { n: agentStatus.retention_days || 90 }))}</span></div>
+                  <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Last run"))}</span><span class="text-slate-200">${agentStatus.last_run ? h(fmtTime(agentStatus.last_run)) : "-"}</span></div>
+                  ${agentStatus.last_error ? `<div class="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">${h(agentStatus.last_error)}</div>` : ""}
+                  <p class="text-[11px] text-slate-500">${h(t("The agent periodically evaluates WAF metrics, device and backend health, certificates and rule activity to generate reports and actionable proposals. Reports are kept for 90 days. Proposed actions are never applied automatically without your approval."))}</p>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><span class="card-title">${h(t("Pending Agent Actions ({n})", { n: pendingActions.length }))}</span></div>
+              <div class="card-body space-y-3">${actionCards}</div>
             </div>
           </div>
           <div class="card mt-6">
@@ -480,10 +571,170 @@
             catch (e) { toast(I18n.serverMessage(e.message), "error"); }
           };
         });
+
+        // --- Operations agent ---
+        const agentToggle = root.querySelector("#agent-toggle");
+        if (agentToggle) agentToggle.onclick = async () => {
+          const currentlyOn = agentToggle.getAttribute("aria-checked") === "true";
+          agentToggle.disabled = true;
+          try {
+            await Api.post("/api/agent/toggle", { enabled: !currentlyOn });
+            toast(currentlyOn ? t("Operations agent disabled") : t("Operations agent enabled"), "success");
+            load();
+          } catch (e) {
+            toast(I18n.serverMessage(e.message), "error");
+            agentToggle.disabled = false;
+          }
+        };
+
+        const runReport = root.querySelector("#run-report");
+        if (runReport) runReport.onclick = async () => {
+          runReport.disabled = true;
+          const label = runReport.textContent;
+          runReport.textContent = t("Generating report...");
+          try {
+            const r = await Api.post("/api/reports/run", { kind: "on_demand" });
+            toast(t("Report generated"), "success");
+            if (r.report && r.report.content_json) showReport(r.report);
+            else load();
+          } catch (e) {
+            toast(I18n.serverMessage(e.message), "error");
+            runReport.disabled = false;
+            runReport.textContent = label;
+          }
+        };
+
+        root.querySelectorAll("[data-report-view]").forEach((btn) => {
+          btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+              const r = await Api.get(`/api/reports/${btn.dataset.reportView}`);
+              showReport(r.report);
+            } catch (e) {
+              toast(I18n.serverMessage(e.message), "error");
+            }
+            btn.disabled = false;
+          };
+        });
+
+        root.querySelectorAll("[data-report-del]").forEach((btn) => {
+          btn.onclick = async () => {
+            if (!(await confirm(t("Delete this report?")))) return;
+            try { await Api.del(`/api/reports/${btn.dataset.reportDel}`); toast(t("Report deleted"), "success"); load(); }
+            catch (e) { toast(I18n.serverMessage(e.message), "error"); }
+          };
+        });
+
+        root.querySelectorAll("[data-action-approve]").forEach((btn) => {
+          btn.onclick = async () => {
+            if (!(await confirm(t("Apply this agent action now? The change takes effect immediately.")))) return;
+            btn.disabled = true;
+            try {
+              const r = await Api.post(`/api/agent/actions/${btn.dataset.actionApprove}/approve`);
+              toast((r.action && r.action.result) || t("Action applied"), "success");
+              load();
+            } catch (e) {
+              toast(I18n.serverMessage(e.message), "error");
+              btn.disabled = false;
+            }
+          };
+        });
+
+        root.querySelectorAll("[data-action-reject]").forEach((btn) => {
+          btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+              await Api.post(`/api/agent/actions/${btn.dataset.actionReject}/reject`);
+              toast(t("Action rejected"), "success");
+              load();
+            } catch (e) {
+              toast(I18n.serverMessage(e.message), "error");
+              btn.disabled = false;
+            }
+          };
+        });
       };
       await load();
     },
   });
+
+  // showReport menampilkan detail laporan agen dalam modal: metrik, temuan,
+  // narasi AI, dan usulan aksi yang menyertainya.
+  function showReport(report) {
+    if (!report) return;
+    let content = {};
+    try { content = JSON.parse(report.content_json || "{}"); } catch (e) { content = {}; }
+    const m = content.metrics || {};
+    const latency = m.latency_ms || {};
+    const byClass = m.by_class || {};
+    const findings = content.findings || [];
+    const narrative = content.narrative || "";
+    const siteRows = (m.sites || []).map((s) => `<tr>
+      <td class="text-xs">${h(s.domain || s.site_id)}</td>
+      <td class="text-xs">${h(s.total)}</td>
+      <td class="text-xs">${h(s.blocked)}</td>
+      <td class="text-xs">${h((s.by_class || {})["5xx"] || 0)}</td>
+      <td class="text-xs">${h((s.latency_ms || {}).p95 || 0)}ms</td>
+    </tr>`).join("");
+    const findingCards = findings.map((f) => {
+      const cls = f.severity === "critical" || f.severity === "high" ? "badge-red"
+        : f.severity === "medium" ? "badge-amber" : f.severity === "low" ? "badge-blue" : "badge-slate";
+      return `<div class="rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="badge ${cls}">${h(f.severity)}</span>
+          <span class="badge-slate">${h(f.code)}</span>
+          ${f.site ? `<span class="text-[11px] text-slate-400">${h(f.site)}</span>` : ""}
+        </div>
+        <div class="mt-1.5 text-sm font-medium text-white">${h(f.title)}</div>
+        <div class="mt-1 text-xs text-slate-400">${h(f.evidence)}</div>
+        ${f.action ? `<div class="mt-1 text-xs text-brand-200">${h(t("Recommended"))}: ${h(f.action)}</div>` : ""}
+      </div>`;
+    }).join("") || `<p class="text-sm text-slate-500">${h(t("No findings in this report."))}</p>`;
+    const proposalCards = (content.actions || []).map((a) => `
+      <div class="rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="badge-slate">${h(a.kind)}</span>
+          ${a.site_id ? `<span class="text-[11px] text-slate-400">site #${h(a.site_id)}</span>` : ""}
+        </div>
+        <div class="mt-1 text-sm text-slate-200">${h(a.title)}</div>
+        <div class="mt-0.5 text-xs text-slate-400">${h(a.detail)}</div>
+      </div>`).join("");
+
+    modal({
+      wide: true,
+      title: report.title || t("Report"),
+      body: `
+        <div class="space-y-4">
+          <div class="flex flex-wrap gap-2 text-xs text-slate-400">
+            <span class="badge-slate">${h(report.kind)}</span>
+            <span class="badge-slate">${h(report.severity || "info")}</span>
+            <span>${h(t("Period"))}: ${h(fmtTime(report.period_start))} → ${h(fmtTime(report.period_end))}</span>
+            ${report.model ? `<span class="font-mono">${h(report.model)}</span>` : ""}
+          </div>
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div class="card p-3"><div class="stat-label">${h(t("Requests"))}</div><div class="text-lg font-semibold text-white">${h(m.total || 0)}</div></div>
+            <div class="card p-3"><div class="stat-label">${h(t("Blocked"))}</div><div class="text-lg font-semibold text-rose-300">${h(m.blocked || 0)}</div></div>
+            <div class="card p-3"><div class="stat-label">${h(t("5xx errors"))}</div><div class="text-lg font-semibold text-amber-300">${h(byClass["5xx"] || 0)}</div></div>
+            <div class="card p-3"><div class="stat-label">p95</div><div class="text-lg font-semibold text-sky-300">${h(latency.p95 || 0)}ms</div></div>
+          </div>
+          <div>
+            <h4 class="mb-2 text-sm font-semibold text-white">${h(t("AI Narrative"))}</h4>
+            <div class="whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-sm text-slate-300">${h(narrative || report.summary || "-")}</div>
+          </div>
+          <div>
+            <h4 class="mb-2 text-sm font-semibold text-white">${h(t("Findings ({n})", { n: findings.length }))}</h4>
+            <div class="space-y-2">${findingCards}</div>
+          </div>
+          ${proposalCards ? `<div><h4 class="mb-2 text-sm font-semibold text-white">${h(t("Proposed Actions"))}</h4><div class="space-y-2">${proposalCards}</div></div>` : ""}
+          ${siteRows ? `<div>
+            <h4 class="mb-2 text-sm font-semibold text-white">${h(t("Per-site metrics"))}</h4>
+            <div class="overflow-x-auto rounded-lg border border-slate-800">
+              <table class="table"><thead><tr><th>${h(t("Domain"))}</th><th>${h(t("Requests"))}</th><th>${h(t("Blocked"))}</th><th>5xx</th><th>p95</th></tr></thead><tbody>${siteRows}</tbody></table>
+            </div>
+          </div>` : ""}
+        </div>`,
+    });
+  }
 
   function providerForm(p, onDone) {
     modal({

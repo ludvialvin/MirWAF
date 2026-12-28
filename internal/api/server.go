@@ -25,6 +25,7 @@ type Server struct {
 	ssl    *ssl.Manager
 	acme   *acme.HTTP01Store
 	aiMon  *ai.Monitor
+	agent  *ai.OperationsAgent
 	mux    *http.ServeMux
 }
 
@@ -37,13 +38,18 @@ type Deps struct {
 	SSL    *ssl.Manager
 	ACME   *acme.HTTP01Store
 	AIMon  *ai.Monitor
+	Agent  *ai.OperationsAgent
 }
 
 // New membuat Server dan mendaftarkan seluruh route.
 func New(d Deps) *Server {
 	s := &Server{
 		cfg: d.Cfg, store: d.Store, engine: d.Engine, proxy: d.Proxy,
-		ssl: d.SSL, acme: d.ACME, aiMon: d.AIMon, mux: http.NewServeMux(),
+		ssl: d.SSL, acme: d.ACME, aiMon: d.AIMon, agent: d.Agent, mux: http.NewServeMux(),
+	}
+	// Agen memakai executor yang sama dengan tombol persetujuan admin.
+	if d.Agent != nil {
+		d.Agent.SetExecutor(s.executeAgentAction)
 	}
 	s.routes()
 	return s
@@ -134,6 +140,17 @@ func (s *Server) routes() {
 	api.HandleFunc("POST /api/ai/monitor/run", s.handleRunAIMonitor)
 	api.HandleFunc("GET /api/ai/monitor/status", s.handleAIMonitorStatus)
 	api.HandleFunc("POST /api/ai/monitor/toggle", s.handleToggleAIMonitor)
+
+	// AI operations agent: laporan & approval aksi
+	api.HandleFunc("GET /api/reports", s.handleListReports)
+	api.HandleFunc("GET /api/reports/{id}", s.handleGetReport)
+	api.HandleFunc("DELETE /api/reports/{id}", s.handleDeleteReport)
+	api.HandleFunc("POST /api/reports/run", s.handleRunReport)
+	api.HandleFunc("GET /api/agent/status", s.handleAgentStatus)
+	api.HandleFunc("POST /api/agent/toggle", s.handleToggleAgent)
+	api.HandleFunc("GET /api/agent/actions", s.handleListAgentActions)
+	api.HandleFunc("POST /api/agent/actions/{id}/approve", s.handleApproveAgentAction)
+	api.HandleFunc("POST /api/agent/actions/{id}/reject", s.handleRejectAgentAction)
 
 	// CVE feeds
 	api.HandleFunc("GET /api/cve", s.handleListCVE)

@@ -43,6 +43,7 @@ type backend struct {
 type Manager struct {
 	store         *store.Store
 	engine        *waf.Engine
+	metrics       *aiMetrics
 	mu            sync.RWMutex
 	routes        map[string]*siteRouter // host (lowercase, tanpa port) -> router
 	defaultRoute  *siteRouter
@@ -50,6 +51,34 @@ type Manager struct {
 	certManager   CertProvider
 	blockRedirect bool
 	logf          func(string, ...interface{})
+}
+
+// aiMetrics adalah antarmuka sempit untuk mengirim sample ke agen AI tanpa
+// membuat paket proxy bergantung pada implementasi collector.
+type aiMetrics struct {
+	Record func(sample MetricSample)
+	Health func(samples []MetricBackendHealth)
+}
+
+// MetricBackendHealth adalah status health satu backend untuk agen AI.
+type MetricBackendHealth struct {
+	SiteID  int64
+	Domain  string
+	URL     string
+	Healthy bool
+}
+
+// MetricSample adalah sample yang dikirim proxy per request.
+type MetricSample struct {
+	SiteID     int64
+	Domain     string
+	IP         string
+	Status     int
+	Action     string
+	RuleID     string
+	RuleName   string
+	LatencyMS  int
+	BackendErr bool
 }
 
 // CertProvider menyediakan sertifikat TLS terkelola (dari menu SSL).
@@ -74,6 +103,36 @@ func NewManager(st *store.Store, engine *waf.Engine) (*Manager, error) {
 
 // SetCertProvider memasang provider sertifikat TLS (biasanya dari paket ssl).
 func (m *Manager) SetCertProvider(p CertProvider) { m.certManager = p }
+
+// SetMetrics memasang hook metrik opsional untuk agen AI. Sample dikirim
+// setelah setiap request diproses, tanpa mengubah perilaku proxy.
+func (m *Manager) SetMetrics(record func(sample MetricSample)) {
+	m.SetMetricsWithHealth(record, nil)
+}
+
+// SetMetricsWithHealth memasang hook metrik request sekaligus status health
+// backend untuk agen AI.
+func (m *Manager) SetMetricsWithHealth(record func(sample MetricSample), health func(samples []MetricBackendHealth)) {
+	if record == nil && health == nil {
+		m.mu.Lock()
+		m.metrics = nil
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Lock()
+	m.metrics = &aiMetrics{Record: record, Health: health}
+	m.mu.Unlock()
+}
+
+// MetricSink mengembalikan hook metrik saat ini (nil bila tidak dipasang).
+func (m *Manager) MetricSink() func(sample MetricSample) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.metrics == nil {
+		return nil
+	}
+	return m.metrics.Record
+}
 
 // Reload memuat ulang seluruh site dari database.
 func (m *Manager) Reload() error {
@@ -225,6 +284,20 @@ func (m *Manager) recordRequest(router *siteRouter, r *http.Request, ip string, 
 		LatencyMS: int(time.Since(start).Milliseconds()),
 	}
 	_ = m.store.InsertRequestLog(entry)
+	if m.metrics != nil && m.metrics.Record != nil {
+		backendErr := status >= 500 && !match.Blocked
+		m.metrics.Record(MetricSample{
+			SiteID:     router.site.ID,
+			Domain:     router.site.Domain,
+			IP:         ip,
+			Status:     status,
+			Action:     entry.Action,
+			RuleID:     match.RuleID,
+			RuleName:   match.RuleName,
+			LatencyMS:  entry.LatencyMS,
+			BackendErr: backendErr,
+		})
+	}
 }
 
 // statusRecorder menangkap status code respons untuk logging.
@@ -398,6 +471,13 @@ func (m *Manager) healthCheck() {
 	}
 	m.mu.RUnlock()
 
+	type healthSample struct {
+		SiteID  int64
+		Domain  string
+		URL     string
+		Healthy bool
+	}
+	var samples []healthSample
 	for _, r := range routers {
 		for _, b := range r.backends {
 			addr := b.target.Host
@@ -413,13 +493,24 @@ func (m *Manager) healthCheck() {
 				if b.healthy.Swap(false) {
 					m.logf("[health] backend %s tidak sehat: %v", b.url, err)
 				}
+				samples = append(samples, healthSample{SiteID: r.site.ID, Domain: r.site.Domain, URL: b.url, Healthy: false})
 				continue
 			}
 			_ = conn.Close()
 			if !b.healthy.Swap(true) {
 				m.logf("[health] backend %s kembali sehat", b.url)
 			}
+			samples = append(samples, healthSample{SiteID: r.site.ID, Domain: r.site.Domain, URL: b.url, Healthy: true})
 		}
+	}
+	if m.metrics != nil && m.metrics.Health != nil && len(samples) > 0 {
+		out := make([]MetricBackendHealth, 0, len(samples))
+		for _, s := range samples {
+			out = append(out, MetricBackendHealth{
+				SiteID: s.SiteID, Domain: s.Domain, URL: s.URL, Healthy: s.Healthy,
+			})
+		}
+		m.metrics.Health(out)
 	}
 }
 

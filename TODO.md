@@ -50,6 +50,12 @@ Daftar tugas pengembangan. `[x]` selesai (v1.0.0), `[ ]` rencana.
 - [x] Ringkasan naratif AI (RINGKASAN/RISIKO/REKOMENDASI)
 - [x] Insight tersimpan + acknowledge/hapus
 - [x] **AI Assistant** chat di halaman Site Config: preset pertanyaan keamanan/konfigurasi, riwayat per situs di browser, konteks aturan/SSL/security/log, diagnosis false block (mis. GET terblokir) dengan rekomendasi rule-off per situs atau mode monitor
+- [x] **Agen operasional**: collector metrik proxy (latensi p50/p95, kelas status, top rule/IP, blokir per IP, health backend), analyzer heuristik (5xx, block spike global & per situs, latensi, rule agresif, SSL, maintenance, no traffic)
+- [x] Laporan JSON berkala (`ai_reports`) dengan retensi 90 hari, API `GET /api/reports`, `GET/DELETE /api/reports/{id}`, `POST /api/reports/run`
+- [x] Usulan aksi dengan persetujuan (`agent_actions`): `ip_block`, `waf_mode_monitor`, `rule_disable`, `backend_check`; default tidak dieksekusi otomatis
+- [x] Endpoint agen: status, toggle, daftar aksi, approve/reject; setting terpisah `ai_agent_enabled`, `ai_agent_interval`, `ai_agent_retention_days`, `ai_agent_auto_actions`
+- [x] UI AI Monitoring: kartu agen, tabel laporan + modal detail, panel persetujuan aksi
+- [x] Test unit collector, analyzer, agen, dan handler API laporan/aksi
 
 ### UI & Dokumentasi
 - [x] Semua menu dashboard: Dashboard, Log, Situs & Proxy, Aturan WAF, IP Rules, CVE, SSL, Let's Encrypt, Cloudflare, AI, Pengaturan
@@ -97,6 +103,8 @@ Daftar tugas pengembangan. `[x]` selesai (v1.0.0), `[ ]` rencana.
 - [ ] Dukungan multi-zona per situs
 
 ### AI
+- [ ] Ekspor laporan agen ke PDF
+- [ ] Jadwal laporan harian/mingguan/bulanan terpisah dari interval pemantauan (saat ini laporan mengikuti interval agen)
 - [ ] Streaming respons AI & riwayat percakapan lintas perangkat (server-side; saat ini riwayat chat situs disimpan di localStorage browser)
 - [ ] Aksi otomatis opsional: buat IP rule / rule WAF dari rekomendasi AI (dengan persetujuan)
 - [ ] Konfigurasi prompt/interval/threshold dari UI (settings)

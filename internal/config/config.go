@@ -35,9 +35,12 @@ type Config struct {
 
 	// AI monitoring
 	AIMonitorEnabled  bool
-	AIMonitorInterval int    // detik
-	AIProvider        string // provider default (nama)
-	AIModel           string
+	AIMonitorInterval int // detik
+	// Interval agen operasional (detik). Default ikut AIMonitorInterval.
+	AgentInterval      int
+	AgentRetentionDays int
+	AIProvider         string // provider default (nama)
+	AIModel            string
 
 	// Logging
 	LogLevel string
@@ -102,24 +105,26 @@ func Load() *Config {
 	}
 
 	return &Config{
-		DataDir:           dataDir,
-		DashboardAddr:     env("WAF_DASHBOARD_ADDR", ":8080"),
-		JWTSecret:         []byte(secret),
-		AdminUser:         env("WAF_ADMIN_USER", "admin"),
-		AdminPass:         env("WAF_ADMIN_PASS", "admin123"),
-		HTTPAddr:          env("WAF_HTTP_ADDR", ":8081"),
-		HTTPSAddr:         env("WAF_HTTPS_ADDR", ":8443"),
-		EnableTLS:         envBool("WAF_ENABLE_TLS", false),
-		DefaultMode:       mode,
-		ACMEEmail:         env("WAF_ACME_EMAIL", ""),
-		ACMEDirectory:     env("WAF_ACME_DIRECTORY", "https://acme-v02.api.letsencrypt.org/directory"),
-		AutoRenew:         envBool("WAF_AUTO_RENEW", true),
-		AIMonitorEnabled:  envBool("WAF_AI_MONITOR", false),
-		AIMonitorInterval: envInt("WAF_AI_INTERVAL", 300),
-		AIProvider:        env("WAF_AI_PROVIDER", "openai"),
-		AIModel:           env("WAF_AI_MODEL", "gpt-4o-mini"),
-		LogLevel:          env("WAF_LOG_LEVEL", "info"),
-		DevStatic:         envBool("WAF_DEV_STATIC", false),
+		DataDir:            dataDir,
+		DashboardAddr:      env("WAF_DASHBOARD_ADDR", ":8080"),
+		JWTSecret:          []byte(secret),
+		AdminUser:          env("WAF_ADMIN_USER", "admin"),
+		AdminPass:          env("WAF_ADMIN_PASS", "admin123"),
+		HTTPAddr:           env("WAF_HTTP_ADDR", ":8081"),
+		HTTPSAddr:          env("WAF_HTTPS_ADDR", ":8443"),
+		EnableTLS:          envBool("WAF_ENABLE_TLS", false),
+		DefaultMode:        mode,
+		ACMEEmail:          env("WAF_ACME_EMAIL", ""),
+		ACMEDirectory:      env("WAF_ACME_DIRECTORY", "https://acme-v02.api.letsencrypt.org/directory"),
+		AutoRenew:          envBool("WAF_AUTO_RENEW", true),
+		AIMonitorEnabled:   envBool("WAF_AI_MONITOR", false),
+		AIMonitorInterval:  envInt("WAF_AI_INTERVAL", 300),
+		AgentInterval:      envInt("WAF_AGENT_INTERVAL", 0),
+		AgentRetentionDays: envInt("WAF_AGENT_RETENTION_DAYS", 90),
+		AIProvider:         env("WAF_AI_PROVIDER", "openai"),
+		AIModel:            env("WAF_AI_MODEL", "gpt-4o-mini"),
+		LogLevel:           env("WAF_LOG_LEVEL", "info"),
+		DevStatic:          envBool("WAF_DEV_STATIC", false),
 	}
 }
 

@@ -81,6 +81,36 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	aiMon.SetBaseContext(ctx)
+	// Operations agent: pengumpul metrik, analyzer, laporan berkala, dan
+	// usulan aksi yang menunggu persetujuan admin.
+	agentInterval := cfg.AgentInterval
+	if agentInterval <= 0 {
+		agentInterval = cfg.AIMonitorInterval
+	}
+	agentCfg := ai.AgentConfig{
+		Interval:      time.Duration(agentInterval) * time.Second,
+		RetentionDays: cfg.AgentRetentionDays,
+		AutoActions:   false,
+	}
+	ai.ApplyAgentSettings(st, &agentCfg)
+	agent := ai.NewOperationsAgent(st, agentCfg)
+	agent.SetBaseContext(ctx)
+	pm.SetMetricsWithHealth(
+		func(s proxy.MetricSample) {
+			agent.Collector().Record(ai.RequestSample{
+				SiteID: s.SiteID, Domain: s.Domain, IP: s.IP, Status: s.Status,
+				Action: s.Action, RuleID: s.RuleID, RuleName: s.RuleName,
+				LatencyMS: s.LatencyMS, BackendErr: s.BackendErr,
+			})
+		},
+		func(samples []proxy.MetricBackendHealth) {
+			out := make([]ai.BackendHealthSample, 0, len(samples))
+			for _, s := range samples {
+				out = append(out, ai.BackendHealthSample{SiteID: s.SiteID, Domain: s.Domain, URL: s.URL, Healthy: s.Healthy})
+			}
+			agent.Collector().RecordBackendHealth(out)
+		},
+	)
 	aiEnabled := cfg.AIMonitorEnabled
 	if v, err := st.GetSetting(ai.SettingAIMonitorEnabled); err == nil {
 		if b, perr := strconv.ParseBool(v); perr == nil {
@@ -93,6 +123,20 @@ func main() {
 	} else {
 		log.Printf("AI monitoring nonaktif (dapat diaktifkan dari menu AI Monitoring)")
 	}
+	// Agen operasional punya preferensi on/off sendiri; bila belum pernah
+	// disetel, ia mengikuti status AI monitoring.
+	agentEnabled := aiEnabled
+	if v, err := st.GetSetting(ai.SettingAgentEnabled); err == nil {
+		if b, perr := strconv.ParseBool(v); perr == nil {
+			agentEnabled = b
+		}
+	}
+	if agentEnabled {
+		agent.Start(ctx)
+		log.Printf("AI operations agent aktif setiap %d detik", agentInterval)
+	} else {
+		log.Printf("AI operations agent nonaktif (dapat diaktifkan dari menu AI Monitoring)")
+	}
 
 	// Auto-renew sertifikat
 	if cfg.AutoRenew {
@@ -104,7 +148,7 @@ func main() {
 
 	// Dashboard / API server
 	apiSrv := api.New(api.Deps{
-		Cfg: cfg, Store: st, Engine: engine, Proxy: pm, SSL: sslMgr, ACME: acmeStore, AIMon: aiMon,
+		Cfg: cfg, Store: st, Engine: engine, Proxy: pm, SSL: sslMgr, ACME: acmeStore, AIMon: aiMon, Agent: agent,
 	})
 	dashMux := http.NewServeMux()
 	dashMux.Handle("/api/", apiSrv.Handler())

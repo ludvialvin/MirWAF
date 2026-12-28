@@ -3,6 +3,25 @@
 Semua perubahan penting pada proyek **MirWAF** didokumentasikan di file ini.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
 
+## [1.0.11] - 2026-12-28
+
+### Added
+- **Agen operasional AI (Operations Agent)**: memantau server WAF secara berkala, menghasilkan laporan terstruktur, dan mengusulkan tindakan.
+  - Collector metrik di proxy (`internal/ai/metrics.go`): total request, jumlah blokir, kelas status 2xx/3xx/4xx/5xx, latensi p50/p95/max, top rule, top IP, blokir per IP, metrik per situs, serta status health backend dari health check.
+  - Analyzer heuristik deterministik (`internal/ai/analyzer.go`): lonjakan 5xx/backend, rasio blokir tinggi global dan per situs, latensi p95 tinggi, aturan agresif, backend tidak sehat, tidak ada trafik, masalah SSL/sertifikat, dan maintenance mode.
+  - Laporan JSON tersimpan di tabel `ai_reports` (`GET /api/reports`, detail per id, hapus, dan `POST /api/reports/run`), lengkap dengan metrik, temuan, narasi AI/heuristik, dan usulan aksi. Retensi otomatis 90 hari.
+  - **Usulan aksi dengan persetujuan**: `ip_block`, `waf_mode_monitor`, `rule_disable`, dan `backend_check` disimpan di tabel `agent_actions` berstatus `pending`. Admin menerapkan lewat **Setujui & Terapkan** atau menolak lewat **Tolak**; aksi otomatis default nonaktif.
+  - Endpoint agen: `GET /api/agent/status`, `POST /api/agent/toggle`, `GET /api/agent/actions`, `POST /api/agent/actions/{id}/approve`, `POST /api/agent/actions/{id}/reject`.
+  - Konfigurasi: `WAF_AGENT_INTERVAL` (default mengikuti `WAF_AI_INTERVAL`), `WAF_AGENT_RETENTION_DAYS` (default 90), serta setting `ai_agent_enabled`, `ai_agent_interval`, `ai_agent_retention_days`, `ai_agent_auto_actions`.
+  - UI halaman **AI Monitoring**: kartu Operations Agent (toggle, status, interval, retensi, last run), tabel laporan dengan tombol View/Delete/Run Report Now, modal detail laporan, dan panel persetujuan aksi.
+  - Test unit untuk collector, analyzer, agen, dan handler API persetujuan/penolakan aksi.
+
+### Fixed
+- Usulan `waf_mode_monitor` kini berasal dari temuan per situs sehingga selalu memiliki `site_id` dan dapat diterapkan; usulan tanpa parameter wajib ditandai serta tombol setujunya dinonaktifkan.
+- Usulan `rule_disable` menyertakan `site_id` dari temuan per situs.
+- Narasi AI dilewati bila provider belum memiliki API key (memakai narasi heuristik lokal) sehingga tidak memicu panggilan jaringan yang gagal.
+- Toggle agen kini memakai setting sendiri (`ai_agent_enabled`) dan tidak lagi mengubah status AI Monitor (`ai_monitor_enabled`).
+
 ## [1.0.10] - 2026-12-28
 
 ### Added

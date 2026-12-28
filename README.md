@@ -62,6 +62,19 @@ Tombol **Config** pada daftar situs di menu **Sites & Proxy** membuka halaman de
 - **Toggle on/off AI monitoring** di kartu "Monitoring Aktif": status tersimpan di database (`ai_monitor_enabled`), tetap berlaku setelah restart, dan dapat diubah kapan saja tanpa memulai ulang server.
 - Uji koneksi provider langsung dari menu.
 
+### Agen Operasional (AI Operations Agent)
+- **Agen pemantauan aktif**: setiap interval mengumpulkan metrik request dari proxy (total, blokir, kelas status 2xx–5xx, latensi p50/p95/max, top rule, top IP, error backend) dan status health check backend, lalu menjalankannya melalui analyzer heuristik.
+- **Analyzer deterministik** mendeteksi: lonjakan error 5xx/backend, rasio blokir tinggi (global dan per situs), latensi p95 tinggi, aturan agresif, backend tidak sehat, tidak ada trafik, serta masalah SSL (`ssl_without_cert`, `force_https_without_ssl`, sertifikat kedaluwarsa/hampir kedaluwarsa, `cert_selected_ssl_off`) dan maintenance mode.
+- **Laporan JSON** (`ai_reports`): periode jendela, severity, ringkasan, metrik lengkap, daftar temuan, narasi AI (atau heuristik lokal bila provider belum punya API key), dan usulan aksi. Tersedia dari menu **AI Monitoring** (lihat/unduh, hapus, **Jalankan Laporan Sekarang**) atau API `GET /api/reports`.
+- **Retensi 90 hari** (dapat diubah lewat `WAF_AGENT_RETENTION_DAYS` atau setting `ai_agent_retention_days`); laporan lama dipangkas otomatis setiap siklus.
+- **Usulan aksi dengan persetujuan**: aksi tidak pernah dijalankan otomatis secara default (`AutoActions=false`). Usulan menunggu tombol **Setujui & Terapkan** / **Tolak** di UI:
+  - `ip_block` — blokir IP yang paling sering memicu WAF (dari metrik blokir per IP).
+  - `waf_mode_monitor` — ubah situs tertentu ke mode monitor.
+  - `rule_disable` — nonaktifkan rule tertentu hanya untuk satu situs.
+  - `backend_check` — rekomendasi pemeriksaan backend.
+- Aksi otomatis opsional dapat diaktifkan eksplisit lewat setting `ai_agent_auto_actions=true` (default off).
+- Status agen (`running`, `enabled`, interval, retensi, `last_run`, `last_error`) tersedia di `GET /api/agent/status`; toggle di UI memakai setting `ai_agent_enabled` yang terpisah dari `ai_monitor_enabled`.
+
 ### Dashboard
 - UI dark modern Tailwind CSS (SPA tanpa framework), menu:
   **Dashboard • Log Request • Situs & Proxy • Aturan WAF • IP Rules • CVE Feed • SSL & Sertifikat • Let's Encrypt • Cloudflare • AI Monitoring • App Log • Pengaturan**.
@@ -186,6 +199,8 @@ go build -o mirwaf ./cmd/mirwaf
 | `WAF_AUTO_RENEW` | `true` | Loop auto-renew sertifikat |
 | `WAF_AI_MONITOR` | `false` | Aktifkan monitoring AI berkala saat start (default nonaktif; tetap bisa dinyalakan dari UI) |
 | `WAF_AI_INTERVAL` | `300` | Interval monitoring AI (detik) |
+| `WAF_AGENT_INTERVAL` | `0` | Interval agen operasional (detik); `0` = ikut `WAF_AI_INTERVAL` |
+| `WAF_AGENT_RETENTION_DAYS` | `90` | Lama laporan agen disimpan sebelum dipangkas otomatis (hari) |
 | `WAF_AI_PROVIDER` / `WAF_AI_MODEL` | `openai` / `gpt-4o-mini` | Nilai awal provider (provider dikelola dari menu AI) |
 | `WAF_DEV_STATIC` | `false` | Mode pengembangan: sajikan template & aset statis langsung dari disk (tanpa rebuild). Jangan aktifkan di produksi |
 
@@ -252,6 +267,15 @@ Semua endpoint mengembalikan JSON. Autentikasi: `Authorization: Bearer <token>` 
 | `POST /api/ai/monitor/run` | Jalankan analisis sekarang |
 | `GET /api/ai/monitor/status` | Status monitor AI (`running`, `enabled`, interval, dll) |
 | `POST /api/ai/monitor/toggle` | Nyalakan/matikan monitoring AI (`{"enabled": true|false}`), tersimpan permanen |
+| `GET /api/reports` | Daftar laporan agen (`limit`, `kind`) |
+| `GET /api/reports/{id}` | Detail laporan + aksi usulan terkait |
+| `DELETE /api/reports/{id}` | Hapus laporan |
+| `POST /api/reports/run` | Jalankan siklus agen sekarang (`{"kind":"on_demand"}`) |
+| `GET /api/agent/status` | Status agen operasional (running, interval, retensi, last run) |
+| `POST /api/agent/toggle` | Nyalakan/matikan agen (`{"enabled": true|false}`), setting `ai_agent_enabled` |
+| `GET /api/agent/actions` | Daftar aksi usulan (`status`, `limit`) |
+| `POST /api/agent/actions/{id}/approve` | Setujui dan terapkan aksi |
+| `POST /api/agent/actions/{id}/reject` | Tolak aksi |
 | `GET /api/cve` | Daftar CVE feed |
 | `POST /api/cve/sync` | Sinkron CVE dari NVD (`keyword`, `limit`) |
 | `POST /api/cve/{cve_id}/apply` | Buat aturan mitigasi dari CVE |
