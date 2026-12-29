@@ -37,6 +37,8 @@ type backend struct {
 	proxy   *httputil.ReverseProxy
 	weight  int
 	healthy atomic.Bool
+	// active adalah jumlah request sedang diproses (untuk least-connections).
+	active atomic.Int64
 }
 
 // Manager mengelola semua site proxy dan listener HTTP/HTTPS.
@@ -51,6 +53,7 @@ type Manager struct {
 	certManager   CertProvider
 	blockRedirect bool
 	logf          func(string, ...interface{})
+	challengeKey  []byte
 }
 
 // aiMetrics adalah antarmuka sempit untuk mengirim sample ke agen AI tanpa
@@ -187,7 +190,8 @@ func (m *Manager) buildRouter(s model.Site, sec model.SiteSecurity) *siteRouter 
 			b.weight = 1
 		}
 		b.healthy.Store(true)
-		b.proxy = newReverseProxy(u)
+		timeout := time.Duration(sec.UpstreamTimeoutSeconds) * time.Second
+		b.proxy = newReverseProxyWithTimeout(u, timeout)
 		r.backends = append(r.backends, b)
 	}
 	return r
@@ -230,15 +234,83 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		status := http.StatusServiceUnavailable
 		w.Header().Set("Retry-After", "3600")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(`{"error":"Service temporarily unavailable (maintenance mode)"}`))
+		writeCustomError(w, router.security.ErrorPage503, status, `{"error":"Service temporarily unavailable (maintenance mode)"}`)
 		m.recordRequest(router, r, ip, start, status, match)
 		m.logf("[site] maintenance %s %s %s dari %s", r.Method, router.site.Domain, r.URL.Path, ip)
 		return
 	}
 
+	// IP allow/deny khusus situs (di luar daftar IP global).
+	if inIPList(ip, router.security.AllowedIPs) {
+		// Diizinkan khusus situs: lewati pemeriksaan IP/WAF situs.
+	} else if inIPList(ip, router.security.BlockedIPs) {
+		match := waf.Match{
+			Blocked: true, Action: "block", RuleID: "SITE-IP-BLOCK",
+			RuleName: "Site IP Blocklist", Severity: "high", Reason: "IP diblokir khusus untuk situs ini",
+		}
+		status := http.StatusForbidden
+		w.Header().Set("X-WAF-Blocked", "1")
+		writeCustomError(w, router.security.ErrorPage403, status, `{"error":"Request blocked by WAF","rule":"SITE-IP-BLOCK"}`)
+		m.recordRequest(router, r, ip, start, status, match)
+		return
+	}
+
+	// Batas method HTTP per situs (bila diatur).
+	if allowed := router.security.AllowedMethods; strings.TrimSpace(allowed) != "" {
+		if !methodAllowed(r.Method, allowed) {
+			match := waf.Match{
+				Blocked: true, Action: "block", RuleID: "SITE-METHOD",
+				RuleName: "Method Not Allowed", Severity: "medium", Reason: "Method tidak diizinkan untuk situs ini",
+			}
+			status := http.StatusMethodNotAllowed
+			w.Header().Set("Allow", strings.TrimSpace(allowed))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":"Method not allowed"}`))
+			m.recordRequest(router, r, ip, start, status, match)
+			return
+		}
+	}
+
+	// Batas ukuran body per situs (bila diatur). Content-Length diperiksa
+	// lebih dulu; body yang melebihi batas ditolak 413.
+	if maxBody := router.security.MaxBodyBytes; maxBody > 0 {
+		if r.ContentLength > maxBody {
+			match := waf.Match{
+				Blocked: true, Action: "block", RuleID: "SITE-BODY-LIMIT",
+				RuleName: "Payload Too Large", Severity: "medium", Reason: "Ukuran body melebihi batas situs",
+			}
+			status := http.StatusRequestEntityTooLarge
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":"Request body too large"}`))
+			m.recordRequest(router, r, ip, start, status, match)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	}
+
+	// Rate limit khusus situs (bila diatur).
+	if router.security.RateLimitPerMinute > 0 && m.engine.CheckSiteRateLimit(router.site.ID, ip, router.security.RateLimitPerMinute) {
+		match := waf.Match{
+			Blocked: true, Action: "block", RuleID: "SITE-RATE-LIMIT",
+			RuleName: "Site Rate Limit", Severity: "medium", Reason: "Terlalu banyak request untuk situs ini",
+		}
+		status := http.StatusTooManyRequests
+		w.Header().Set("X-WAF-Blocked", "1")
+		writeCustomError(w, router.security.ErrorPage429, status, `{"error":"Too many requests"}`)
+		m.recordRequest(router, r, ip, start, status, match)
+		return
+	}
+
+	// Bila sebelumnya sudah lolos challenge (cookie valid), lewati blokir
+	// aksi challenge untuk IP ini.
+	challengePassed := m.verifyChallenge(r, ip)
+
 	match := m.engine.InspectForSite(r, router.site.ID, router.site.WAFMode)
+	if challengePassed && match.Action == "challenge" {
+		match = waf.Match{Action: "allow", Blocked: false}
+	}
 
 	status := 0
 	if match.Blocked {
@@ -246,15 +318,27 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if match.Action == "challenge" {
 			status = http.StatusTooManyRequests
 		}
-		m.writeBlock(w, r, match)
+		if match.Action == "challenge" {
+			m.serveChallenge(w, r, match, router.security)
+		} else {
+			m.writeBlockWithPage(w, r, match, router.security)
+		}
 	} else {
-		backend := router.pickBackend()
+		backend, stickyName := router.pickBackendFor(r)
 		if backend == nil {
 			status = http.StatusBadGateway
 			http.Error(w, "502 Bad Gateway: tidak ada backend tersedia", http.StatusBadGateway)
 		} else {
+			if stickyName != "" {
+				http.SetCookie(w, &http.Cookie{
+					Name: stickyName, Value: backend.url, Path: "/",
+					HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 3600,
+				})
+			}
+			backend.active.Add(1)
 			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, headers: headers}
 			backend.proxy.ServeHTTP(rec, r)
+			backend.active.Add(-1)
 			status = rec.status
 		}
 	}
@@ -340,6 +424,13 @@ func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return h.Hijack()
 }
 
+// Flush meneruskan flush agar streaming (SSE/WebSocket) bekerja.
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 func actionName(m waf.Match) string {
 	if m.Action == "" {
 		return "allow"
@@ -348,15 +439,69 @@ func actionName(m waf.Match) string {
 }
 
 func (m *Manager) writeBlock(w http.ResponseWriter, r *http.Request, match waf.Match) {
+	m.writeBlockWithPage(w, r, match, model.SiteSecurity{})
+}
+
+// writeBlockWithPage menulis respons blokir dengan halaman error kustom situs
+// bila tersedia.
+func (m *Manager) writeBlockWithPage(w http.ResponseWriter, r *http.Request, match waf.Match, sec model.SiteSecurity) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-WAF-Blocked", "1")
 	code := http.StatusForbidden
 	if match.Action == "challenge" {
 		code = http.StatusTooManyRequests
 	}
+	page := sec.ErrorPage403
+	if code == http.StatusTooManyRequests {
+		page = sec.ErrorPage429
+	}
+	if strings.TrimSpace(page) != "" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(page))
+		return
+	}
 	w.WriteHeader(code)
 	// body minimal, tidak membocorkan detail internal.
 	_, _ = w.Write([]byte(`{"error":"Request blocked by WAF","rule":"` + match.RuleID + `"}`))
+}
+
+// writeCustomError menulis halaman error kustom (bila diisi) atau body JSON
+// bawaan untuk status tertentu.
+func writeCustomError(w http.ResponseWriter, page string, status int, fallback string) {
+	if strings.TrimSpace(page) != "" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(page))
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(fallback))
+}
+
+// inIPList memeriksa apakah IP cocok dengan daftar IP/CIDR yang dipisah koma
+// atau baris baru.
+func inIPList(ip, list string) bool {
+	if strings.TrimSpace(list) == "" {
+		return false
+	}
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	for _, entry := range strings.FieldsFunc(list, func(r rune) bool {
+		return r == ',' || r == '\n' || r == ' ' || r == ';'
+	}) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if entry == ip {
+			return true
+		}
+		if _, ipnet, err := net.ParseCIDR(entry); err == nil && parsed != nil && ipnet.Contains(parsed) {
+			return true
+		}
+	}
+	return false
 }
 
 // securityHeaders menyusun header keamanan sesuai pengaturan situs.
@@ -386,6 +531,15 @@ func applyHeaderMap(dst http.Header, headers map[string]string) {
 
 // pickBackend memilih backend secara weighted round robin di antara yang healthy.
 func (r *siteRouter) pickBackend() *backend {
+	b, _ := r.pickBackendFor(nil)
+	return b
+}
+
+// pickBackendFor memilih backend sehat sesuai mode LB situs. Mengembalikan
+// nama cookie sticky (bila mode sticky dan request tidak membawa cookie yang
+// cocok) agar pemanggil dapat menyetelnya.
+func (r *siteRouter) pickBackendFor(req *http.Request) (*backend, string) {
+	mode := strings.ToLower(strings.TrimSpace(r.security.UpstreamLBMode))
 	var healthy []*backend
 	for _, b := range r.backends {
 		if b.healthy.Load() {
@@ -393,9 +547,40 @@ func (r *siteRouter) pickBackend() *backend {
 		}
 	}
 	if len(healthy) == 0 {
-		return nil
+		return nil, ""
 	}
-	// weighted round robin sederhana: rasio terhadap total weight
+	switch mode {
+	case "least_conn":
+		best := healthy[0]
+		bestLoad := float64(best.active.Load()) / float64(maxInt(best.weight, 1))
+		for _, b := range healthy[1:] {
+			load := float64(b.active.Load()) / float64(maxInt(b.weight, 1))
+			if load < bestLoad {
+				best, bestLoad = b, load
+			}
+		}
+		return best, ""
+	case "sticky":
+		cookieName := strings.TrimSpace(r.security.StickyCookieName)
+		if cookieName == "" {
+			cookieName = "waf_backend"
+		}
+		if req != nil {
+			if c, err := req.Cookie(cookieName); err == nil {
+				for _, b := range healthy {
+					if c.Value == b.url {
+						return b, ""
+					}
+				}
+			}
+		}
+		// Belum ada cookie: pilih round robin lalu set cookie.
+		return r.weightedRR(healthy), cookieName
+	}
+	return r.weightedRR(healthy), ""
+}
+
+func (r *siteRouter) weightedRR(healthy []*backend) *backend {
 	total := 0
 	for _, b := range healthy {
 		total += b.weight
@@ -411,7 +596,23 @@ func (r *siteRouter) pickBackend() *backend {
 	return healthy[0]
 }
 
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func newReverseProxy(target *url.URL) *httputil.ReverseProxy {
+	return newReverseProxyWithTimeout(target, 0)
+}
+
+// newReverseProxyWithTimeout membuat reverse proxy dengan batas waktu respons
+// header (0 = default 30 detik).
+func newReverseProxyWithTimeout(target *url.URL, timeout time.Duration) *httputil.ReverseProxy {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
 	p := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -428,7 +629,7 @@ func newReverseProxy(target *url.URL) *httputil.ReverseProxy {
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
-			ResponseHeaderTimeout: 30 * time.Second,
+			ResponseHeaderTimeout: timeout,
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Printf("[proxy] error upstream %s: %v", target, err)
@@ -532,7 +733,7 @@ func (m *Manager) StartHTTPS(addr string) error {
 	}
 	m.tlsConfig = &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		NextProtos: []string{"http/1.1"},
+		NextProtos: []string{"h2", "http/1.1"},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			cert, err := m.certManager.GetCertificate(hello.ServerName)
 			if err != nil || cert == nil {
@@ -549,4 +750,15 @@ func (m *Manager) StartHTTPS(addr string) error {
 		IdleTimeout:       120 * time.Second,
 	}
 	return srv.ListenAndServeTLS("", "")
+}
+
+// methodAllowed memeriksa apakah method termasuk dalam daftar yang diizinkan
+// (dipisah koma, case-insensitive).
+func methodAllowed(method, allowed string) bool {
+	for _, m := range strings.Split(allowed, ",") {
+		if strings.EqualFold(strings.TrimSpace(m), method) {
+			return true
+		}
+	}
+	return false
 }

@@ -27,6 +27,8 @@ type Server struct {
 	aiMon  *ai.Monitor
 	agent  *ai.OperationsAgent
 	mux    *http.ServeMux
+	// loginLimiter membatasi percobaan login per IP (anti brute force).
+	loginLimiter *loginLimiter
 }
 
 // Deps adalah dependensi untuk membangun Server.
@@ -46,6 +48,7 @@ func New(d Deps) *Server {
 	s := &Server{
 		cfg: d.Cfg, store: d.Store, engine: d.Engine, proxy: d.Proxy,
 		ssl: d.SSL, acme: d.ACME, aiMon: d.AIMon, agent: d.Agent, mux: http.NewServeMux(),
+		loginLimiter: newLoginLimiter(10, time.Minute),
 	}
 	// Agen memakai executor yang sama dengan tombol persetujuan admin.
 	if d.Agent != nil {
@@ -64,11 +67,21 @@ func (s *Server) routes() {
 	// Public
 	s.mux.HandleFunc("POST /api/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
+	// Endpoint publik untuk healthcheck & metrik Prometheus.
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 
 	// Protected API group
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/me", s.handleMe)
+	api.HandleFunc("GET /api/users", s.handleListUsers)
+	api.HandleFunc("POST /api/users", s.handleCreateUser)
+	api.HandleFunc("DELETE /api/users/{id}", s.handleDeleteUser)
+	api.HandleFunc("GET /api/auth/csrf", s.handleCSRFToken)
 	api.HandleFunc("POST /api/me/password", s.handleChangePassword)
+	api.HandleFunc("POST /api/me/2fa/setup", s.handleSetupTOTP)
+	api.HandleFunc("POST /api/me/2fa/enable", s.handleEnableTOTP)
+	api.HandleFunc("POST /api/me/2fa/disable", s.handleDisableTOTP)
 
 	// Dashboard summary
 	api.HandleFunc("GET /api/dashboard/summary", s.handleDashboardSummary)
@@ -93,6 +106,8 @@ func (s *Server) routes() {
 	api.HandleFunc("PUT /api/sites/{id}/security", s.handleUpdateSiteSecurity)
 	// Asisten AI kontekstual untuk konfigurasi situs.
 	api.HandleFunc("POST /api/sites/{id}/ai/chat", s.handleSiteAIChat)
+	api.HandleFunc("GET /api/sites/{id}/ai/chat/history", s.handleListSiteAIChatHistory)
+	api.HandleFunc("DELETE /api/sites/{id}/ai/chat/history", s.handleClearSiteAIChatHistory)
 
 	// WAF rules
 	api.HandleFunc("GET /api/rules", s.handleListRules)
@@ -108,6 +123,7 @@ func (s *Server) routes() {
 
 	// Request logs
 	api.HandleFunc("GET /api/logs", s.handleListLogs)
+	api.HandleFunc("GET /api/logs/export", s.handleExportLogs)
 	api.HandleFunc("GET /api/app-logs", s.handleListAppLogs)
 
 	// SSL certificates
@@ -127,6 +143,14 @@ func (s *Server) routes() {
 	// Cloudflare global
 	api.HandleFunc("POST /api/cloudflare/verify", s.handleCFVerify)
 	api.HandleFunc("GET /api/cloudflare/zones", s.handleCFZones)
+	api.HandleFunc("POST /api/cloudflare/token", s.handleCFGlobalToken)
+	api.HandleFunc("GET /api/cloudflare/token", s.handleCFGlobalTokenStatus)
+	api.HandleFunc("GET /api/cloudflare/dns", s.handleCFDNSRecords)
+	api.HandleFunc("POST /api/cloudflare/dns", s.handleCFDNSCreate)
+	api.HandleFunc("DELETE /api/cloudflare/dns/{recordId}", s.handleCFDNSDelete)
+	api.HandleFunc("GET /api/cloudflare/waf", s.handleCFWAFStatus)
+	api.HandleFunc("POST /api/rules/import/modsecurity", s.handleImportModSecurity)
+	api.HandleFunc("POST /api/geoip/import", s.handleGeoIPImport)
 
 	// AI providers & monitor
 	api.HandleFunc("GET /api/ai/providers", s.handleListAIProviders)
@@ -144,6 +168,7 @@ func (s *Server) routes() {
 	// AI operations agent: laporan & approval aksi
 	api.HandleFunc("GET /api/reports", s.handleListReports)
 	api.HandleFunc("GET /api/reports/{id}", s.handleGetReport)
+	api.HandleFunc("GET /api/reports/{id}/pdf", s.handleReportPDF)
 	api.HandleFunc("DELETE /api/reports/{id}", s.handleDeleteReport)
 	api.HandleFunc("POST /api/reports/run", s.handleRunReport)
 	api.HandleFunc("GET /api/agent/status", s.handleAgentStatus)
@@ -160,9 +185,11 @@ func (s *Server) routes() {
 	// Settings
 	api.HandleFunc("GET /api/settings", s.handleGetSettings)
 	api.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
+	api.HandleFunc("GET /api/backup", s.handleBackup)
+	api.HandleFunc("POST /api/backup/restore", s.handleRestore)
 
 	// Mount protected routes manually under /api/
-	s.mux.Handle("/api/", s.authMiddleware(api))
+	s.mux.Handle("/api/", s.authMiddleware(s.requireCSRFForCookie(s.requireAdmin(api))))
 }
 
 // ---------- helpers ----------

@@ -23,6 +23,9 @@ import (
 	"mirwaf/internal/store"
 	"mirwaf/internal/waf"
 	"mirwaf/internal/web"
+
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
 )
 
 func main() {
@@ -146,12 +149,17 @@ func main() {
 	// Health check backend proxy berkala
 	pm.StartHealthCheck(ctx, 30*time.Second)
 
+	// Evaluasi feed CVE berkala (membuat insight untuk CVE berisiko tinggi).
+	ai.StartCVEWatch(ctx, st, 6*time.Hour)
+
 	// Dashboard / API server
 	apiSrv := api.New(api.Deps{
 		Cfg: cfg, Store: st, Engine: engine, Proxy: pm, SSL: sslMgr, ACME: acmeStore, AIMon: aiMon, Agent: agent,
 	})
 	dashMux := http.NewServeMux()
 	dashMux.Handle("/api/", apiSrv.Handler())
+	dashMux.Handle("/healthz", apiSrv.Handler())
+	dashMux.Handle("/metrics", apiSrv.Handler())
 	dashMux.Handle("/", web.Handler(cfg.DevStatic))
 	dashSrv := &http.Server{
 		Addr:              cfg.DashboardAddr,
@@ -168,8 +176,9 @@ func main() {
 	// Data plane HTTP (menyajikan ACME HTTP-01 challenge lalu proxy)
 	acmeHandler := acmeStore.Handler(http.HandlerFunc(pm.ServeHTTP))
 	dataHTTP := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           acmeHandler,
+		Addr: cfg.HTTPAddr,
+		// h2c memungkinkan HTTP/2 cleartext di data plane.
+		Handler:           h2c.NewHandler(acmeHandler, &http2.Server{}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

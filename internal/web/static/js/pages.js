@@ -106,14 +106,19 @@
       const sites = siteData.sites || [];
       const hashQuery = location.hash.includes("?") ? location.hash.slice(location.hash.indexOf("?") + 1) : "";
       const querySite = new URLSearchParams(hashQuery).get("site_id") || "";
-      const state = { action: "", since: "", site: querySite };
+      const state = { action: "", since: "", site: querySite, severity: "", ip: "", q: "", offset: 0, limit: 100, total: 0 };
       const draw = async () => {
         const params = new URLSearchParams();
-        params.set("limit", "200");
+        params.set("limit", String(state.limit));
+        params.set("offset", String(state.offset));
         if (state.action) params.set("action", state.action);
         if (state.since) params.set("since", state.since);
         if (state.site) params.set("site_id", state.site);
+        if (state.severity) params.set("severity", state.severity);
+        if (state.ip) params.set("ip", state.ip);
+        if (state.q) params.set("q", state.q);
         const data = await Api.get("/api/logs?" + params.toString());
+        state.total = data.total || 0;
         const rows = (data.logs || []).map((l) => `
           <tr>
             <td class="whitespace-nowrap text-xs text-slate-400">${h(fmtTime(l.created_at))}</td>
@@ -129,6 +134,27 @@
             <td class="text-xs text-slate-400">${l.latency_ms || 0}ms</td>
           </tr>`).join("") || `<tr><td colspan="11" class="py-6 text-center text-slate-500">${h(t("No logs match this filter."))}</td></tr>`;
         root.querySelector("#logs-body").innerHTML = rows;
+        const from = state.total === 0 ? 0 : state.offset + 1;
+        const to = Math.min(state.offset + state.limit, state.total);
+        const info = root.querySelector("#logs-page-info");
+        if (info) info.textContent = t("Showing {from}–{to} of {total}", { from, to, total: state.total });
+        const prev = root.querySelector("#logs-prev");
+        const next = root.querySelector("#logs-next");
+        if (prev) prev.disabled = state.offset <= 0;
+        if (next) next.disabled = state.offset + state.limit >= state.total;
+      };
+
+      // buildExportUrl menyusun URL ekspor dengan filter aktif.
+      const buildExportUrl = (format) => {
+        const params = new URLSearchParams();
+        params.set("format", format);
+        if (state.action) params.set("action", state.action);
+        if (state.since) params.set("since", state.since);
+        if (state.site) params.set("site_id", state.site);
+        if (state.severity) params.set("severity", state.severity);
+        if (state.ip) params.set("ip", state.ip);
+        if (state.q) params.set("q", state.q);
+        return "/api/logs/export?" + params.toString();
       };
 
       root.innerHTML = `
@@ -153,7 +179,19 @@
                 <option value="${new Date(Date.now() - 7 * 86400e3).toISOString()}">${h(t("Last 7 days"))}</option>
                 <option value="${new Date(Date.now() - 30 * 86400e3).toISOString()}">${h(t("Last 30 days"))}</option>
               </select>
+              <select id="f-severity" class="select !w-auto">
+                <option value="">${h(t("All severities"))}</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="critical">critical</option>
+              </select>
+              <input id="f-ip" class="input !w-40" placeholder="${h(t("Filter IP"))}" />
+              <input id="f-q" class="input !w-48" placeholder="${h(t("Search path or rule"))}" />
               <button id="f-apply" class="btn-primary btn-xs">${h(t("Apply"))}</button>
+              <button id="f-reset" class="btn-secondary btn-xs">${h(t("Reset"))}</button>
+              <button id="f-export-csv" class="btn-secondary btn-xs">${h(t("Export CSV"))}</button>
+              <button id="f-export-json" class="btn-secondary btn-xs">${h(t("Export JSON"))}</button>
             </div>
           </div>
           <p class="border-b border-slate-800 px-5 py-3 text-xs text-slate-500">${h(t("Request logs only show traffic to registered sites."))}</p>
@@ -163,13 +201,48 @@
               <tbody id="logs-body"></tbody>
             </table>
           </div>
+          <div class="flex flex-wrap items-center gap-2 border-t border-slate-800 px-5 py-3">
+            <span id="logs-page-info" class="text-xs text-slate-500"></span>
+            <div class="ml-auto flex gap-1">
+              <button id="logs-prev" class="btn-secondary btn-xs">${h(t("Previous"))}</button>
+              <button id="logs-next" class="btn-secondary btn-xs">${h(t("Next"))}</button>
+            </div>
+          </div>
         </div>`;
       const siteFilter = root.querySelector("#f-site");
       if (state.site && [...siteFilter.options].some((o) => o.value === state.site)) siteFilter.value = state.site;
       siteFilter.addEventListener("change", (e) => { state.site = e.target.value; });
       root.querySelector("#f-action").addEventListener("change", (e) => { state.action = e.target.value; });
       root.querySelector("#f-since").addEventListener("change", (e) => { state.since = e.target.value; });
-      root.querySelector("#f-apply").addEventListener("click", draw);
+      root.querySelector("#f-severity").addEventListener("change", (e) => { state.severity = e.target.value; });
+      root.querySelector("#f-ip").addEventListener("input", (e) => { state.ip = e.target.value.trim(); });
+      root.querySelector("#f-q").addEventListener("input", (e) => { state.q = e.target.value.trim(); });
+      root.querySelector("#f-apply").addEventListener("click", () => { state.offset = 0; draw(); });
+      root.querySelector("#f-reset").addEventListener("click", () => {
+        state.action = ""; state.since = ""; state.site = ""; state.severity = "";
+        state.ip = ""; state.q = ""; state.offset = 0;
+        root.querySelector("#f-action").value = "";
+        root.querySelector("#f-since").value = "";
+        root.querySelector("#f-site").value = "";
+        root.querySelector("#f-severity").value = "";
+        root.querySelector("#f-ip").value = "";
+        root.querySelector("#f-q").value = "";
+        draw();
+      });
+      root.querySelector("#logs-prev").addEventListener("click", () => {
+        state.offset = Math.max(0, state.offset - state.limit);
+        draw();
+      });
+      root.querySelector("#logs-next").addEventListener("click", () => {
+        state.offset += state.limit;
+        draw();
+      });
+      root.querySelector("#f-export-csv").addEventListener("click", () => {
+        window.location.href = buildExportUrl("csv");
+      });
+      root.querySelector("#f-export-json").addEventListener("click", () => {
+        window.location.href = buildExportUrl("json");
+      });
       await draw();
     },
   });

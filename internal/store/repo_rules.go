@@ -157,6 +157,12 @@ type RequestLogFilter struct {
 	Since   time.Time
 	SiteID  int64
 	AppLogs bool
+	// Filter tambahan untuk pencarian log.
+	Domain   string
+	IP       string
+	Severity string
+	Search   string // cocok pada path atau rule_name
+	Offset   int
 }
 
 // QueryRequestLogs mengembalikan log trafik request situs terdaftar, terbaru
@@ -188,12 +194,33 @@ func (s *Store) QueryRequestLogsFiltered(f RequestLogFilter) ([]model.RequestLog
 		q += ` AND created_at >= ?`
 		args = append(args, f.Since.UTC())
 	}
+	if f.Domain != "" {
+		q += ` AND domain=?`
+		args = append(args, f.Domain)
+	}
+	if f.IP != "" {
+		q += ` AND ip=?`
+		args = append(args, f.IP)
+	}
+	if f.Severity != "" {
+		q += ` AND severity=?`
+		args = append(args, f.Severity)
+	}
+	if f.Search != "" {
+		q += ` AND (path LIKE ? OR rule_name LIKE ? OR rule_id LIKE ?)`
+		like := "%" + f.Search + "%"
+		args = append(args, like, like, like)
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 100
 	}
-	q += ` ORDER BY id DESC LIMIT ?`
-	args = append(args, limit)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	q += ` ORDER BY id DESC LIMIT ? OFFSET ?`
+	args = append(args, limit, offset)
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -208,6 +235,52 @@ func (s *Store) QueryRequestLogsFiltered(f RequestLogFilter) ([]model.RequestLog
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// CountRequestLogs menghitung total baris yang cocok dengan filter (tanpa
+// limit/offset) untuk paginasi.
+func (s *Store) CountRequestLogs(f RequestLogFilter) (int, error) {
+	q := `SELECT COUNT(*) FROM requests_log WHERE 1=1`
+	args := []interface{}{}
+	if f.AppLogs {
+		q += ` AND action='audit'`
+	} else {
+		q += ` AND action<>'audit' AND domain<>'_dashboard' AND site_id IN (SELECT id FROM sites)`
+		if f.SiteID > 0 {
+			q += ` AND site_id=?`
+			args = append(args, f.SiteID)
+		}
+	}
+	if f.Action != "" {
+		q += ` AND action=?`
+		args = append(args, f.Action)
+	}
+	if !f.Since.IsZero() {
+		q += ` AND created_at >= ?`
+		args = append(args, f.Since.UTC())
+	}
+	if f.Domain != "" {
+		q += ` AND domain=?`
+		args = append(args, f.Domain)
+	}
+	if f.IP != "" {
+		q += ` AND ip=?`
+		args = append(args, f.IP)
+	}
+	if f.Severity != "" {
+		q += ` AND severity=?`
+		args = append(args, f.Severity)
+	}
+	if f.Search != "" {
+		q += ` AND (path LIKE ? OR rule_name LIKE ? OR rule_id LIKE ?)`
+		like := "%" + f.Search + "%"
+		args = append(args, like, like, like)
+	}
+	var n int
+	if err := s.db.QueryRow(q, args...).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // CountRequests24h mengembalikan total request 24 jam terakhir.

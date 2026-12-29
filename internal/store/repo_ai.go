@@ -15,7 +15,7 @@ func (s *Store) CreateAIProvider(p *model.AIProvider) error {
 	ts := now()
 	res, err := s.db.Exec(`INSERT INTO ai_providers(name,base_url,api_key,model,is_default,enabled,extra_headers,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?)`,
-		p.Name, p.BaseURL, p.APIKey, p.Model, boolToInt(p.IsDefault), boolToInt(p.Enabled), defaultJSON(p.ExtraHeaders, "{}"), ts, ts)
+		p.Name, p.BaseURL, s.encryptSecret(p.APIKey), p.Model, boolToInt(p.IsDefault), boolToInt(p.Enabled), defaultJSON(p.ExtraHeaders, "{}"), ts, ts)
 	if err != nil {
 		return err
 	}
@@ -41,22 +41,22 @@ func (s *Store) UpdateAIProvider(p *model.AIProvider) error {
 }
 
 func (s *Store) UpdateAIProviderKey(id int64, key string) error {
-	_, err := s.db.Exec(`UPDATE ai_providers SET api_key=?, updated_at=? WHERE id=?`, key, now(), id)
+	_, err := s.db.Exec(`UPDATE ai_providers SET api_key=?, updated_at=? WHERE id=?`, s.encryptSecret(key), now(), id)
 	return err
 }
 
 func (s *Store) GetAIProvider(id int64) (*model.AIProvider, error) {
 	row := s.db.QueryRow(aiProvSelect+` WHERE id=?`, id)
-	return scanAIProv(row)
+	return s.scanAIProvDecrypt(row)
 }
 
 func (s *Store) GetDefaultAIProvider() (*model.AIProvider, error) {
 	row := s.db.QueryRow(aiProvSelect + ` WHERE is_default=1 AND enabled=1 LIMIT 1`)
-	p, err := scanAIProv(row)
+	p, err := s.scanAIProvDecrypt(row)
 	if errors.Is(err, ErrNotFound) {
 		// fallback: provider enabled pertama
 		row2 := s.db.QueryRow(aiProvSelect + ` WHERE enabled=1 ORDER BY id ASC LIMIT 1`)
-		return scanAIProv(row2)
+		return s.scanAIProvDecrypt(row2)
 	}
 	return p, err
 }
@@ -69,7 +69,7 @@ func (s *Store) ListAIProviders() ([]model.AIProvider, error) {
 	defer rows.Close()
 	var out []model.AIProvider
 	for rows.Next() {
-		p, err := scanAIProv(rows)
+		p, err := s.scanAIProvDecrypt(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -81,6 +81,18 @@ func (s *Store) ListAIProviders() ([]model.AIProvider, error) {
 func (s *Store) DeleteAIProvider(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM ai_providers WHERE id=?`, id)
 	return err
+}
+
+func (s *Store) scanAIProvDecrypt(row rowScanner) (*model.AIProvider, error) {
+	p, err := scanAIProv(row)
+	if err != nil {
+		return nil, err
+	}
+	if key, derr := s.decryptSecret(p.APIKey); derr == nil {
+		p.APIKey = key
+	}
+	p.HasKey = p.APIKey != ""
+	return p, nil
 }
 
 func scanAIProv(row rowScanner) (*model.AIProvider, error) {

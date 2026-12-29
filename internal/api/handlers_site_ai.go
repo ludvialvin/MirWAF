@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"mirwaf/internal/ai"
+	"mirwaf/internal/model"
 	"mirwaf/internal/store"
 )
 
@@ -24,6 +25,7 @@ type siteAIChatRequest struct {
 	Message string           `json:"message"`
 	History []siteAIChatTurn `json:"history"`
 	Lang    string           `json:"lang"`
+	Stream  bool             `json:"stream"`
 }
 
 type siteAIChatTurn struct {
@@ -113,6 +115,10 @@ func (s *Server) handleSiteAIChat(w http.ResponseWriter, r *http.Request) {
 
 	systemPrompt := ai.SiteChatSystemPrompt(req.Lang, data)
 	messages := buildSiteAIChatMessages(systemPrompt, sanitizeSiteAIChatHistory(req.History), message)
+	if req.Stream {
+		s.streamSiteAIChat(w, r, siteID, message, *provider, messages)
+		return
+	}
 	reply, err := ai.NewClient(*provider).ChatMessages(r.Context(), messages, siteAIChatMaxResponseToken)
 	if err != nil {
 		log.Printf("[ai-chat] site=%d provider=%s error: %v", siteID, provider.Name, err)
@@ -128,6 +134,11 @@ func (s *Server) handleSiteAIChat(w http.ResponseWriter, r *http.Request) {
 	if reply == "" {
 		writeError(w, http.StatusBadGateway, "provider AI mengembalikan jawaban kosong")
 		return
+	}
+	// Simpan riwayat percakapan di server agar lintas perangkat.
+	if c := currentUser(r); c != nil {
+		_ = s.store.AppendChatTurn(siteID, c.Username, "user", message)
+		_ = s.store.AppendChatTurn(siteID, c.Username, "assistant", reply)
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"reply":    reply,
@@ -205,4 +216,81 @@ func clipRunes(s string, max int) string {
 		return s
 	}
 	return string(r[:max]) + "…"
+}
+
+// handleListSiteAIChatHistory mengembalikan riwayat percakapan AI situs untuk
+// pengguna login.
+func (s *Server) handleListSiteAIChatHistory(w http.ResponseWriter, r *http.Request) {
+	siteID, ok := parseID(r, "id")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "id tidak valid")
+		return
+	}
+	c := currentUser(r)
+	username := ""
+	if c != nil {
+		username = c.Username
+	}
+	turns, err := s.store.ListChatTurns(siteID, username, 100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "gagal memuat riwayat chat")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"history": turns})
+}
+
+// handleClearSiteAIChatHistory menghapus riwayat percakapan AI situs.
+func (s *Server) handleClearSiteAIChatHistory(w http.ResponseWriter, r *http.Request) {
+	siteID, ok := parseID(r, "id")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "id tidak valid")
+		return
+	}
+	c := currentUser(r)
+	username := ""
+	if c != nil {
+		username = c.Username
+	}
+	if err := s.store.ClearChatTurns(siteID, username); err != nil {
+		writeError(w, http.StatusInternalServerError, "gagal menghapus riwayat chat")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cleared"})
+}
+
+// streamSiteAIChat mengirim jawaban AI sebagai Server-Sent Events (SSE).
+func (s *Server) streamSiteAIChat(w http.ResponseWriter, r *http.Request, siteID int64, message string, provider model.AIProvider, messages []ai.Message) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming tidak didukung")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	writeEvent := func(event, payload string) {
+		_, _ = w.Write([]byte("event: " + event + "\ndata: " + payload + "\n\n"))
+		flusher.Flush()
+	}
+	var full strings.Builder
+	reply, err := ai.NewClient(provider).ChatStream(r.Context(), messages, siteAIChatMaxResponseToken, func(delta string) {
+		full.WriteString(delta)
+		writeEvent("delta", delta)
+	})
+	if err != nil {
+		writeEvent("error", err.Error())
+		return
+	}
+	if strings.TrimSpace(reply) == "" {
+		reply = strings.TrimSpace(full.String())
+	}
+	if c := currentUser(r); c != nil && reply != "" {
+		_ = s.store.AppendChatTurn(siteID, c.Username, "user", message)
+		_ = s.store.AppendChatTurn(siteID, c.Username, "assistant", reply)
+	}
+	writeEvent("done", reply)
 }

@@ -22,9 +22,18 @@ Web Application Firewall (WAF) berbasis **Go** dengan dashboard **Tailwind CSS**
 - Aturan **custom** (regex RE2, target `all/path/query/body/header/user-agent`, aksi `block/challenge/log`).
 - **CVE Feed**: referensi CVE tertanam + sinkronisasi live dari **NVD API 2.0**; satu klik "Terapkan" membuat aturan mitigasi dengan pola sesuai kelas kerentanan (SQLi/XSS/traversal/command/SSRF/deserialization).
 - Embed rules & database **SQLite** (modernc, tanpa CGO).
+- **Challenge page (JS)**: aksi `challenge` menyajikan halaman verifikasi yang menyetel cookie HMAC lolos (30 menit) lalu memuat ulang; klien tanpa JS tetap menerima 429.
+- **Body inspection**: payload di multipart/form-data dan JSON bersarang ikut diperiksa.
+- **CIDR & IP rules**: entri blokir/allow berbentuk prefiks CIDR; allow spesifik diutamakan.
+- **Enkripsi at-rest**: token Cloudflare dan API key provider AI dienkripsi AES-GCM memakai master key di direktori data.
+- **2FA/TOTP** untuk akun admin (setup/enable/disable + kode wajib saat login).
+- **Multi-user + RBAC**: peran `admin` (penuh) dan `viewer` (read-only).
+- **Import aturan ModSecurity/CRS (subset)** via `POST /api/rules/import/modsecurity` dan **import GeoIP** (`POST /api/geoip/import`).
 
 ### Proxy & Multi-Backend
 - Satu situs dapat memiliki **banyak backend upstream** dengan **weighted round-robin**.
+- **Mode load balancing** per situs: `round_robin` (default), `least_conn`, atau `sticky` (cookie `waf_backend`).
+- **HTTP/2 (ALPN `h2`)** pada HTTPS dan **h2c** pada listener HTTP.
 - **Health check TCP** berkala (30 detik) — backend tidak sehat dilewati otomatis.
 - Rotasi domain sesuai `Host` (termasuk `www.` otomatis), pencatatan log per request (IP, method, path, status, aksi, aturan, latensi).
 - Dukungan `CF-Connecting-IP`, `X-Forwarded-For`, `X-Real-IP`.
@@ -54,6 +63,9 @@ Tombol **Config** pada daftar situs di menu **Sites & Proxy** membuka halaman de
 - **AI Assistant** (section paling bawah halaman Config, setelah Proxy, SSL, WAF & Rules, Logs, dan Security): chat kontekstual dengan provider AI default. Tersedia preset pertanyaan konfigurasi/keamanan dan riwayat chat per situs (disimpan di browser). Konteks yang dikirim ke AI mencakup mode WAF, status aturan global dan per situs beserta pattern-nya, pengaturan keamanan, SSL, serta 30 log terbaru; server juga mengelompokkan request terblokir per method dan rule. Untuk kasus false block (misalnya GET yang sah ikut diblokir), AI diminta mengidentifikasi Rule ID penyebab dari log, menjelaskan sebabnya, dan merekomendasikan langkah paling aman (memperbaiki aplikasi, menonaktifkan rule tertentu untuk situs ini, atau sementara memakai mode monitor). AI hanya memberi saran dan tidak mengubah pengaturan. Memerlukan provider AI yang aktif di menu **AI Monitoring**.
 
 ### AI Aktif Monitoring
+- **Provider non-OpenAI**: adapter **Anthropic** (Messages API) dan **Google Gemini** (generateContent) dideteksi otomatis dari base URL.
+- **Streaming** jawaban chat situs (SSE) dan **riwayat percakapan server-side** per situs/pengguna.
+- **Ekspor laporan PDF** (`GET /api/reports/{id}/pdf`) dan **CVE watch berkala** (insight untuk CVE high/critical baru).
 - **Provider kustom OpenAI-compatible** (OpenAI, OpenRouter, Ollama, LM Studio, dsb): nama, base URL, API key, model, extra headers, provider default.
 - **Monitoring berkala** (default 300 detik) menganalisis log WAF 24 jam. **Default nonaktif** — nyalakan lewat toggle di kartu "Monitoring Aktif" (atau set `WAF_AI_MONITOR=true` sebelum start pertama):
   - Heuristik lokal untuk lonjakan blokir per IP (≥20/24j) dan aturan yang sering terpicu.
@@ -276,6 +288,21 @@ Semua endpoint mengembalikan JSON. Autentikasi: `Authorization: Bearer <token>` 
 | `GET /api/agent/actions` | Daftar aksi usulan (`status`, `limit`) |
 | `POST /api/agent/actions/{id}/approve` | Setujui dan terapkan aksi |
 | `POST /api/agent/actions/{id}/reject` | Tolak aksi |
+| `GET /api/logs/export?format=csv|json` | Unduh log sesuai filter |
+| `GET /healthz` | Healthcheck publik |
+| `GET /metrics` | Metrik Prometheus (teks) |
+| `GET /api/backup` | Unduh backup database SQLite |
+| `POST /api/backup/restore` | Unggah file restore (diterapkan saat restart) |
+| `GET /api/auth/csrf` | Ambil token CSRF sesi cookie |
+| `GET/POST /api/users`, `DELETE /api/users/{id}` | Manajemen pengguna (admin/viewer) |
+| `POST /api/me/2fa/setup|enable|disable` | 2FA/TOTP pengguna |
+| `GET /api/reports/{id}/pdf` | Ekspor laporan agen ke PDF |
+| `GET/DELETE /api/sites/{id}/ai/chat/history` | Riwayat percakapan AI situs (server-side) |
+| `GET/POST /api/cloudflare/dns`, `DELETE /api/cloudflare/dns/{recordId}` | Manajemen DNS record |
+| `POST/GET /api/cloudflare/token` | Token Cloudflare global (terenkripsi) |
+| `GET /api/cloudflare/waf` | Status WAF terkelola zona |
+| `POST /api/rules/import/modsecurity` | Impor aturan SecRule/CRS (subset) |
+| `POST /api/geoip/import` | Impor CSV GeoIP (`cidr,country`) |
 | `GET /api/cve` | Daftar CVE feed |
 | `POST /api/cve/sync` | Sinkron CVE dari NVD (`keyword`, `limit`) |
 | `POST /api/cve/{cve_id}/apply` | Buat aturan mitigasi dari CVE |

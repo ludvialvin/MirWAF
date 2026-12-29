@@ -3,6 +3,7 @@
   "use strict";
 
   const TOKEN_KEY = "waf_token";
+  const CSRF_KEY = "waf_csrf";
 
   const Api = {
     token() {
@@ -12,10 +13,22 @@
       if (t) localStorage.setItem(TOKEN_KEY, t);
       else localStorage.removeItem(TOKEN_KEY);
     },
+    csrf() {
+      return localStorage.getItem(CSRF_KEY) || "";
+    },
+    setCSRF(t) {
+      if (t) localStorage.setItem(CSRF_KEY, t);
+      else localStorage.removeItem(CSRF_KEY);
+    },
     async request(method, path, body) {
       const headers = { Accept: "application/json" };
       const token = this.token();
       if (token) headers["Authorization"] = "Bearer " + token;
+      if (!token) {
+        // Autentikasi cookie: sertakan token CSRF untuk request mutasi.
+        const csrf = this.csrf();
+        if (csrf) headers["X-CSRF-Token"] = csrf;
+      }
       let payload;
       if (body !== undefined) {
         headers["Content-Type"] = "application/json";

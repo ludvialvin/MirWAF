@@ -239,6 +239,15 @@ func (s *Server) handleListRenewals(w http.ResponseWriter, r *http.Request) {
 // issueCertForDomains menjalankan ACME issuance lalu menyimpan hasilnya.
 func (s *Server) issueCertForDomains(r *http.Request, acc *model.ACMEAccount, domains []string, cert *model.Certificate) error {
 	client := &acme.Client{Store: s.acme, DirectoryURL: acc.DirectoryURL}
+	// Wildcard memerlukan DNS-01: pakai token Cloudflare global bila ada.
+	for _, d := range domains {
+		if strings.HasPrefix(strings.TrimSpace(d), "*.") {
+			if v, err := s.store.GetSetting(cfGlobalTokenKey); err == nil {
+				client.DNSProvider = strings.TrimSpace(v)
+			}
+			break
+		}
+	}
 	res, err := client.Obtain(acc.Email, acc.AccountKey, "", domains)
 	if err != nil {
 		return err
@@ -264,6 +273,15 @@ func (s *Server) issueCertForDomains(r *http.Request, acc *model.ACMEAccount, do
 // issueCertForDomainsRenew dipakai untuk perpanjangan (update existing).
 func (s *Server) issueCertForDomainsRenew(r *http.Request, acc *model.ACMEAccount, domains []string, cert *model.Certificate) error {
 	client := &acme.Client{Store: s.acme, DirectoryURL: acc.DirectoryURL}
+	// Wildcard memerlukan DNS-01: pakai token Cloudflare global bila ada.
+	for _, d := range domains {
+		if strings.HasPrefix(strings.TrimSpace(d), "*.") {
+			if v, err := s.store.GetSetting(cfGlobalTokenKey); err == nil {
+				client.DNSProvider = strings.TrimSpace(v)
+			}
+			break
+		}
+	}
 	res, err := client.Obtain(acc.Email, acc.AccountKey, "", domains)
 	if err != nil {
 		return err

@@ -20,6 +20,16 @@ const (
 	SettingAgentAutoActions   = "ai_agent_auto_actions"
 	SettingAgentEnabled       = "ai_agent_enabled"
 	SettingAgentInterval      = "ai_agent_interval"
+	// SettingAgentAutoBlockIP mengaktifkan pemblokiran IP sementara otomatis
+	// (default nonaktif) untuk IP yang memicu blokir berulang.
+	SettingAgentAutoBlockIP = "ai_agent_auto_block_ip"
+	// SettingAgentAutoBlockMinutes mengatur masa berlaku blokir IP (menit).
+	SettingAgentAutoBlockMinutes = "ai_agent_auto_block_minutes"
+	// SettingAgentReportSchedule mengatur jadwal laporan berkala:
+	// "" / "off" (tidak ada), "daily", "weekly", atau "monthly".
+	SettingAgentReportSchedule = "ai_agent_report_schedule"
+	// SettingAgentScheduleLast menyimpan waktu laporan berkala terakhir.
+	SettingAgentScheduleLast = "ai_agent_schedule_last"
 )
 
 // ApplyAgentSettings membaca override interval/retensi/auto-action dari tabel
@@ -43,6 +53,46 @@ func ApplyAgentSettings(st *store.Store, cfg *AgentConfig) {
 			cfg.AutoActions = b
 		}
 	}
+	if v, err := st.GetSetting(SettingAgentAutoBlockIP); err == nil {
+		if b, perr := strconv.ParseBool(strings.TrimSpace(v)); perr == nil {
+			cfg.AutoBlockIP = b
+		}
+	}
+	if v, err := st.GetSetting(SettingAgentAutoBlockMinutes); err == nil {
+		if n, perr := strconv.Atoi(strings.TrimSpace(v)); perr == nil && n > 0 {
+			cfg.AutoBlockMinutes = n
+		}
+	}
+	if v, err := st.GetSetting(SettingAgentReportSchedule); err == nil {
+		cfg.ReportSchedule = normalizeSchedule(v)
+	}
+}
+
+// normalizeSchedule menormalkan nama jadwal laporan yang dikenal.
+func normalizeSchedule(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "daily", "harian":
+		return "daily"
+	case "weekly", "mingguan":
+		return "weekly"
+	case "monthly", "bulanan":
+		return "monthly"
+	default:
+		return ""
+	}
+}
+
+// scheduleDuration mengembalikan jeda antar laporan terjadwal.
+func scheduleDuration(schedule string) time.Duration {
+	switch normalizeSchedule(schedule) {
+	case "daily":
+		return 24 * time.Hour
+	case "weekly":
+		return 7 * 24 * time.Hour
+	case "monthly":
+		return 30 * 24 * time.Hour
+	}
+	return 0
 }
 
 const (
@@ -60,7 +110,14 @@ type AgentConfig struct {
 	// AutoActions=true berarti agen boleh menjalankan aksi yang aman tanpa
 	// persetujuan. Default false: semua aksi hanya usulan (pending).
 	AutoActions bool
-	Analyzer    AnalyzerConfig
+	// AutoBlockIP=true memblokir IP sementara secara otomatis saat ambang
+	// terlampaui. Default false (hanya usulan).
+	AutoBlockIP bool
+	// AutoBlockMinutes adalah masa berlaku blokir IP otomatis (menit).
+	AutoBlockMinutes int
+	// ReportSchedule adalah jadwal laporan berkala (daily/weekly/monthly).
+	ReportSchedule string
+	Analyzer       AnalyzerConfig
 }
 
 // OperationsAgent menjalankan siklus pemantauan: collector → analyzer → AI →
@@ -136,6 +193,19 @@ func (a *OperationsAgent) SetConfig(cfg AgentConfig) {
 	a.mu.Unlock()
 }
 
+// ReloadSettings membaca ulang setting agen dari database dan menerapkannya
+// ke konfigurasi aktif (tanpa restart).
+func (a *OperationsAgent) ReloadSettings() {
+	if a == nil || a.store == nil {
+		return
+	}
+	a.mu.Lock()
+	cfg := a.cfg
+	a.mu.Unlock()
+	ApplyAgentSettings(a.store, &cfg)
+	a.SetConfig(cfg)
+}
+
 // SetBaseContext menyimpan context induk.
 func (a *OperationsAgent) SetBaseContext(ctx context.Context) {
 	a.mu.Lock()
@@ -191,7 +261,38 @@ func (a *OperationsAgent) loop(ctx context.Context, gen int) {
 			if _, err := a.RunOnce(context.Background(), "interval"); err != nil {
 				a.logf("[ai-agent] error: %v", err)
 			}
+			a.maybeRunScheduledReport()
 		}
+	}
+}
+
+// maybeRunScheduledReport menjalankan laporan berkala (harian/mingguan/
+// bulanan) bila jadwal diatur dan jedanya sudah lewat. Dipanggil setelah
+// siklus interval selesai.
+func (a *OperationsAgent) maybeRunScheduledReport() {
+	a.mu.Lock()
+	schedule := a.cfg.ReportSchedule
+	a.mu.Unlock()
+	every := scheduleDuration(schedule)
+	if every <= 0 {
+		return
+	}
+	last := time.Time{}
+	if v, err := a.store.GetSetting(SettingAgentScheduleLast); err == nil && strings.TrimSpace(v) != "" {
+		if t, perr := time.Parse(time.RFC3339, strings.TrimSpace(v)); perr == nil {
+			last = t
+		}
+	}
+	now := time.Now().UTC()
+	if !last.IsZero() && now.Sub(last) < every {
+		return
+	}
+	if _, err := a.RunOnce(context.Background(), schedule); err != nil {
+		a.logf("[ai-agent] laporan %s gagal: %v", schedule, err)
+		return
+	}
+	if err := a.store.SetSetting(SettingAgentScheduleLast, now.Format(time.RFC3339)); err != nil {
+		a.logf("[ai-agent] gagal menyimpan jadwal laporan: %v", err)
 	}
 }
 
@@ -231,15 +332,18 @@ func (a *OperationsAgent) Status() map[string]interface{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return map[string]interface{}{
-		"running":        a.running,
-		"enabled":        a.enabled,
-		"interval":       int(a.cfg.Interval.Seconds()),
-		"retention_days": a.cfg.RetentionDays,
-		"auto_actions":   a.cfg.AutoActions,
-		"last_run":       a.lastRun,
-		"last_error":     a.lastErr,
-		"last_report_id": a.lastReport,
-		"next_run":       a.nextRun,
+		"running":            a.running,
+		"enabled":            a.enabled,
+		"interval":           int(a.cfg.Interval.Seconds()),
+		"retention_days":     a.cfg.RetentionDays,
+		"auto_actions":       a.cfg.AutoActions,
+		"auto_block_ip":      a.cfg.AutoBlockIP,
+		"auto_block_minutes": a.cfg.AutoBlockMinutes,
+		"report_schedule":    a.cfg.ReportSchedule,
+		"last_run":           a.lastRun,
+		"last_error":         a.lastErr,
+		"last_report_id":     a.lastReport,
+		"next_run":           a.nextRun,
 	}
 }
 
@@ -365,6 +469,33 @@ func (a *OperationsAgent) RunOnce(ctx context.Context, kind string) (int64, erro
 		}
 		if err := a.store.CreateAgentAction(act); err != nil {
 			a.logf("[ai-agent] gagal menyimpan aksi: %v", err)
+			continue
+		}
+		// Auto-block IP sementara: hanya berjalan bila AutoBlockIP diaktifkan
+		// eksplisit. Default false → tetap sebagai usulan pending.
+		if cfg.AutoBlockIP && executor != nil && p.Kind == "ip_block" {
+			minutes := cfg.AutoBlockMinutes
+			if minutes <= 0 {
+				minutes = 60
+			}
+			// Suntikkan masa berlaku ke params agar executor membuat IP rule
+			// sementara (bukan permanen).
+			var merged map[string]interface{}
+			_ = json.Unmarshal([]byte(act.Params), &merged)
+			if merged == nil {
+				merged = map[string]interface{}{}
+			}
+			merged["expires_in_minutes"] = minutes
+			if rawParams, err := json.Marshal(merged); err == nil {
+				act.Params = string(rawParams)
+			}
+			result, execErr := executor(act)
+			status, text := "approved", result
+			if execErr != nil {
+				status, text = "failed", execErr.Error()
+			}
+			_ = a.store.UpdateAgentActionStatus(act.ID, status, text)
+			a.logf("[ai-agent] auto-block %s #%d -> %s: %s", act.Kind, act.ID, status, text)
 			continue
 		}
 		if cfg.AutoActions && executor != nil && p.Kind != "backend_check" {

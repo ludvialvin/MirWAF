@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/csv"
 	"net/http"
 	"strconv"
 	"strings"
@@ -189,6 +190,7 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	action := r.URL.Query().Get("action")
+	q := r.URL.Query()
 	var siteID int64
 	if v := r.URL.Query().Get("site_id"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
@@ -201,14 +203,67 @@ func (s *Server) handleListLogs(w http.ResponseWriter, r *http.Request) {
 			since = t
 		}
 	}
-	logs, err := s.store.QueryRequestLogsFiltered(store.RequestLogFilter{
-		Limit: limit, Action: action, Since: since, SiteID: siteID,
-	})
+	offset := 0
+	if v := q.Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			offset = n
+		}
+	}
+	f := store.RequestLogFilter{
+		Limit: limit, Action: action, Since: since, SiteID: siteID, Offset: offset,
+		Domain: q.Get("domain"), IP: q.Get("ip"), Severity: q.Get("severity"), Search: q.Get("q"),
+	}
+	logs, err := s.store.QueryRequestLogsFiltered(f)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "gagal memuat log")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"logs": logs})
+	total, _ := s.store.CountRequestLogs(f)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"logs": logs, "total": total, "offset": offset, "limit": limit,
+	})
+}
+
+// handleExportLogs mengembalikan log dalam format CSV atau JSON.
+func (s *Server) handleExportLogs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	since := time.Now().UTC().Add(-24 * time.Hour)
+	if v := q.Get("since"); v != "" {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			since = t
+		}
+	}
+	f := store.RequestLogFilter{
+		Limit: 5000, Action: q.Get("action"), Since: since,
+		Domain: q.Get("domain"), IP: q.Get("ip"), Severity: q.Get("severity"), Search: q.Get("q"),
+	}
+	if v := q.Get("site_id"); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			f.SiteID = n
+		}
+	}
+	logs, err := s.store.QueryRequestLogsFiltered(f)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "gagal memuat log")
+		return
+	}
+	if strings.EqualFold(q.Get("format"), "csv") {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="mirwaf-logs.csv"`)
+		bw := csv.NewWriter(w)
+		_ = bw.Write([]string{"id", "created_at", "domain", "ip", "method", "path", "status", "action", "rule_id", "severity", "latency_ms"})
+		for _, l := range logs {
+			_ = bw.Write([]string{
+				strconv.FormatInt(l.ID, 10), l.CreatedAt.Format(time.RFC3339), l.Domain, l.IP,
+				l.Method, l.Path, strconv.Itoa(l.Status), l.Action, l.RuleID, l.Severity,
+				strconv.Itoa(l.LatencyMS),
+			})
+		}
+		bw.Flush()
+		return
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="mirwaf-logs.json"`)
+	writeJSON(w, http.StatusOK, map[string]interface{}{"logs": logs, "total": len(logs)})
 }
 
 // handleListAppLogs mengembalikan jejak audit aplikasi (aksi administratif

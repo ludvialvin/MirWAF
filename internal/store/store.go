@@ -16,10 +16,14 @@ type Store struct {
 	db   *sql.DB
 	mu   sync.RWMutex
 	path string
+	box  *SecretBox
 }
 
 // Open membuka (atau membuat) database SQLite di path yang diberikan.
 func Open(path string) (*Store, error) {
+	if err := applyPendingRestore(path); err != nil {
+		return nil, fmt.Errorf("restore database: %w", err)
+	}
 	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -31,6 +35,18 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Master key untuk enkripsi at-rest berada di direktori data yang sama.
+	master, err := LoadOrCreateMasterKey(path + ".master.key")
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("master key: %w", err)
+	}
+	box, err := NewSecretBox(master)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("secret box: %w", err)
+	}
+	s.box = box
 	return s, nil
 }
 
@@ -226,6 +242,15 @@ func (s *Store) migrate() error {
 			updated_at DATETIME NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status)`,
+		`CREATE TABLE IF NOT EXISTS chat_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			site_id INTEGER NOT NULL DEFAULT 0,
+			username TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT 'user', -- user|assistant
+			content TEXT NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_chat_history_site ON chat_history(site_id, username, id)`,
 	}
 	for _, stmt := range schema {
 		if _, err := s.db.Exec(stmt); err != nil {

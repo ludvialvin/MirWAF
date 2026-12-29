@@ -42,6 +42,32 @@ type SiteSecurity struct {
 	HSTS            bool   `json:"hsts"`
 	CSP             string `json:"csp"`
 	MaintenanceMode bool   `json:"maintenance_mode"`
+	// MaxBodyBytes membatasi ukuran body request per situs (0 = tidak diatur,
+	// fallback ke batas default proxy).
+	MaxBodyBytes int64 `json:"max_body_bytes,omitempty"`
+	// AllowedMethods membatasi method HTTP yang diterima ("GET,POST,...").
+	// Kosong = semua method diizinkan.
+	AllowedMethods string `json:"allowed_methods,omitempty"`
+	// RateLimitPerMinute mengatur ambang rate limit khusus situs
+	// (0 = memakai ambang global).
+	RateLimitPerMinute int `json:"rate_limit_per_minute,omitempty"`
+	// BlockedIPs adalah daftar IP/CIDR yang diblokir khusus situs ini.
+	BlockedIPs string `json:"blocked_ips,omitempty"`
+	// AllowedIPs adalah daftar IP/CIDR yang diizinkan khusus situs ini.
+	AllowedIPs string `json:"allowed_ips,omitempty"`
+	// ErrorPage403/429/503 menyimpan HTML kustom halaman error per situs.
+	ErrorPage403 string `json:"error_page_403,omitempty"`
+	ErrorPage429 string `json:"error_page_429,omitempty"`
+	ErrorPage503 string `json:"error_page_503,omitempty"`
+	// UpstreamTimeoutSeconds mengatur batas waktu respons backend per situs
+	// (0 = default 30 detik).
+	UpstreamTimeoutSeconds int `json:"upstream_timeout_seconds,omitempty"`
+	// UpstreamLBMode memilih algoritma load balancing: "" / "round_robin",
+	// "least_conn", atau "sticky".
+	UpstreamLBMode string `json:"upstream_lb_mode,omitempty"`
+	// StickyCookieName adalah nama cookie untuk sticky session (default
+	// "waf_backend").
+	StickyCookieName string `json:"sticky_cookie_name,omitempty"`
 }
 
 type Certificate struct {

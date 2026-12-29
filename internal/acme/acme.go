@@ -88,6 +88,9 @@ var _ challenge.Provider = (*HTTP01Store)(nil)
 type Client struct {
 	Store        *HTTP01Store
 	DirectoryURL string
+	// DNSProvider opsional: bila diisi, challenge DNS-01 dipakai (wajib untuk
+	// wildcard, mis. *.example.com).
+	DNSProvider string // token Cloudflare untuk DNS-01
 }
 
 // IssueResult hasil penerbitan sertifikat.
@@ -154,6 +157,12 @@ func (c *Client) buildClient(email, accountKeyPEM string, regURI string) (*lego.
 	}
 	if err := client.Challenge.SetHTTP01Provider(c.Store); err != nil {
 		return nil, nil, nil, err
+	}
+	// DNS-01 (Cloudflare) bila token tersedia; diperlukan untuk wildcard.
+	if token := strings.TrimSpace(c.DNSProvider); token != "" {
+		if p, err := newCloudflareDNSProvider(token); err == nil {
+			_ = client.Challenge.SetDNS01Provider(p)
+		}
 	}
 	// Pastikan akun terdaftar
 	if user.reg == nil || user.reg.URI == "" {

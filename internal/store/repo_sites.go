@@ -17,7 +17,7 @@ func (s *Store) CreateSite(site *model.Site) error {
 		cf_enabled,cf_token,cf_zone_id,cf_zone_name,cf_proxied,cf_settings,created_at,updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		site.Name, site.Domain, string(up), boolToInt(site.SSLEnabled), site.SSLCertID, boolToInt(site.ForceHTTPS), site.WAFMode,
-		boolToInt(site.CFEnabled), site.CFToken, site.CFZoneID, site.CFZoneName, boolToInt(site.CFProxied), defaultJSON(site.CFSettings, "{}"),
+		boolToInt(site.CFEnabled), s.encryptSecret(site.CFToken), site.CFZoneID, site.CFZoneName, boolToInt(site.CFProxied), defaultJSON(site.CFSettings, "{}"),
 		ts, ts)
 	if err != nil {
 		return err
@@ -46,7 +46,7 @@ func (s *Store) UpdateSite(site *model.Site) error {
 
 // UpdateSiteCFToken menyimpan token Cloudflare terenkripsi/plain sesuai parameter.
 func (s *Store) UpdateSiteCFToken(siteID int64, token string) error {
-	_, err := s.db.Exec(`UPDATE sites SET cf_token=?, updated_at=? WHERE id=?`, token, now(), siteID)
+	_, err := s.db.Exec(`UPDATE sites SET cf_token=?, updated_at=? WHERE id=?`, s.encryptSecret(token), now(), siteID)
 	return err
 }
 
@@ -73,12 +73,22 @@ func (s *Store) GroupBy(field string) (map[string]int, error) {
 
 func (s *Store) GetSiteByID(id int64) (*model.Site, error) {
 	row := s.db.QueryRow(siteSelect+` WHERE id=?`, id)
-	return scanSite(row)
+	st, err := scanSite(row)
+	if err != nil {
+		return nil, err
+	}
+	s.decryptSiteToken(st)
+	return st, nil
 }
 
 func (s *Store) GetSiteByDomain(domain string) (*model.Site, error) {
 	row := s.db.QueryRow(siteSelect+` WHERE domain=?`, domain)
-	return scanSite(row)
+	st, err := scanSite(row)
+	if err != nil {
+		return nil, err
+	}
+	s.decryptSiteToken(st)
+	return st, nil
 }
 
 func (s *Store) ListSites() ([]model.Site, error) {
@@ -93,6 +103,7 @@ func (s *Store) ListSites() ([]model.Site, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.decryptSiteToken(row)
 		out = append(out, *row)
 	}
 	return out, rows.Err()
@@ -115,6 +126,17 @@ type rowScanner interface{ Scan(...interface{}) error }
 
 func scanSite(row rowScanner) (*model.Site, error) {
 	return scanSiteRows(row)
+}
+
+// decryptSiteToken memulihkan token Cloudflare (bila terenkripsi).
+func (s *Store) decryptSiteToken(st *model.Site) {
+	if st == nil {
+		return
+	}
+	if token, err := s.decryptSecret(st.CFToken); err == nil {
+		st.CFToken = token
+	}
+	st.HasCFToken = st.CFToken != ""
 }
 
 func scanSiteRows(row rowScanner) (*model.Site, error) {

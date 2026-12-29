@@ -243,3 +243,68 @@ func TestAgentProposalsAreSiteScopedAndBlockIP(t *testing.T) {
 		t.Fatalf("harus ada usulan waf_mode_monitor (site) dan ip_block: %+v", content.Actions)
 	}
 }
+
+func TestAgentAutoBlockIPCreatesTemporaryRule(t *testing.T) {
+	st, agent := newAgentStore(t)
+	agent.SetConfig(AgentConfig{Interval: time.Minute, RetentionDays: 90, AutoBlockIP: true, AutoBlockMinutes: 30})
+	var gotExpires bool
+	agent.SetExecutor(func(a *model.AgentAction) (string, error) {
+		var params map[string]interface{}
+		_ = json.Unmarshal([]byte(a.Params), &params)
+		if v, ok := params["expires_in_minutes"].(float64); ok && v == 30 {
+			gotExpires = true
+		}
+		return "blocked", nil
+	})
+	sites, _ := st.ListSites()
+	for i := 0; i < 30; i++ {
+		agent.Collector().Record(RequestSample{SiteID: sites[0].ID, Domain: "agent.test", IP: "198.51.100.55", Status: 403, Action: "block", RuleID: "WAF-XSS-001"})
+	}
+	if _, err := agent.RunOnce(context.Background(), "interval"); err != nil {
+		t.Fatalf("RunOnce: %v", err)
+	}
+	if !gotExpires {
+		t.Fatalf("auto-block harus menyuntikkan expires_in_minutes=30")
+	}
+	actions, _ := st.ListAgentActions(50, "")
+	var autoBlocked bool
+	for _, a := range actions {
+		if a.Kind == "ip_block" && a.Status == "approved" {
+			autoBlocked = true
+		}
+	}
+	if !autoBlocked {
+		t.Fatalf("auto-block IP harus berstatus approved: %+v", actions)
+	}
+}
+
+func TestReportScheduleHelpers(t *testing.T) {
+	if scheduleDuration("daily") != 24*time.Hour {
+		t.Fatalf("daily salah")
+	}
+	if scheduleDuration("monthly") != 30*24*time.Hour {
+		t.Fatalf("monthly salah")
+	}
+	if scheduleDuration("nonsense") != 0 {
+		t.Fatalf("jadwal tak dikenal harus 0")
+	}
+	if normalizeSchedule("Harian") != "daily" {
+		t.Fatalf("normalize harian gagal")
+	}
+}
+
+func TestMaybeRunScheduledReportRunsOncePerPeriod(t *testing.T) {
+	st, agent := newAgentStore(t)
+	agent.SetConfig(AgentConfig{Interval: time.Minute, RetentionDays: 90, ReportSchedule: "daily"})
+	agent.maybeRunScheduledReport()
+	first, _ := st.ListReports(10, "daily")
+	if len(first) != 1 {
+		t.Fatalf("laporan daily pertama harus dibuat: %d", len(first))
+	}
+	// Panggilan kedua dalam periode yang sama tidak membuat laporan baru.
+	agent.maybeRunScheduledReport()
+	second, _ := st.ListReports(10, "daily")
+	if len(second) != 1 {
+		t.Fatalf("laporan tidak boleh dibuat ulang dalam periode sama: %d", len(second))
+	}
+}

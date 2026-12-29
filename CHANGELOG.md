@@ -3,6 +3,48 @@
 Semua perubahan penting pada proyek **MirWAF** didokumentasikan di file ini.
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/).
 
+## [1.0.13] - 2026-12-29
+
+### Added
+- **Challenge page (JS)**: aksi `challenge` kini menyajikan halaman verifikasi yang menyetel cookie HMAC lolos (30 menit) dan memuat ulang, bukan sekadar 429. Request tanpa JS tetap 429.
+- **Enkripsi at-rest**: token Cloudflare dan API key provider AI dienkripsi dengan AES-GCM (master key `waf.db.master.key`); nilai lama tanpa prefix tetap terbaca.
+- **2FA/TOTP**: pengguna dapat menyiapkan secret, mengaktifkan, dan mematikan 2FA; login mewajibkan kode TOTP saat aktif. Endpoint: `POST /api/me/2fa/setup|enable|disable`.
+- **Body inspection**: deteksi payload pada multipart/form-data (nama field/file dan nilai) dan JSON bersarang (flatten nilai).
+- **Load balancing**: mode `least_conn` dan `sticky` (cookie `waf_backend`) selain round-robin, diatur per situs lewat `upstream_lb_mode`.
+- **HTTP/2 & h2c**: data plane HTTPS menawarkan ALPN `h2`; listener HTTP memakai `h2c`.
+- **Multi-user + RBAC**: pengguna dengan peran `admin` (akses penuh) dan `viewer` (read-only). Endpoint `GET/POST /api/users` dan `DELETE /api/users/{id}`; mutasi ditolak untuk viewer.
+- **Cloudflare lanjutan**: manajemen DNS record (`GET/POST /api/cloudflare/dns`, `DELETE /api/cloudflare/dns/{recordId}`), token global terenkripsi (`POST/GET /api/cloudflare/token`), multi-zona (`zone_id`), dan status WAF terkelola (`GET /api/cloudflare/waf`).
+- **DNS-01 wildcard**: penerbitan lewat DNS-01 Cloudflare (token global) untuk domain `*.example.com`.
+- **Ekspor laporan PDF**: `GET /api/reports/{id}/pdf` dan tombol PDF di UI; menampilkan narasi, temuan, metrik, dan usulan aksi.
+- **Streaming AI & riwayat server-side**: endpoint chat situs menerima `stream: true` (SSE: `delta`, `done`, `error`); riwayat percakapan disimpan di tabel `chat_history` (`GET/DELETE /api/sites/{id}/ai/chat/history`).
+- **Provider AI non-OpenAI**: adapter Anthropic (Messages API) dan Google Gemini (generateContent) dideteksi otomatis dari base URL.
+- **CVE watch berkala**: sinkronisasi NVD tiap 6 jam membuat insight untuk CVE high/critical baru.
+- **Import aturan ModSecurity/CRS (subset)**: `POST /api/rules/import/modsecurity` mem-parsing baris `SecRule ... @rx` menjadi aturan WAF.
+- **Import data GeoIP**: `POST /api/geoip/import` menyimpan CSV `cidr,country` untuk lookup negara.
+
+### Changed
+- `requireAdmin` dipasang pada grup API terautentikasi untuk membatasi peran viewer.
+- Proxy status recorder kini meneruskan `Flush` sehingga streaming/upgrade bekerja.
+
+## [1.0.12] - 2026-12-29
+
+### Added
+- **Dukungan CIDR pada IP rules**: entri blokir/allow berbentuk prefiks CIDR (mis. `203.0.113.0/24`) kini dikenali, dengan allow spesifik diutamakan atas blokir.
+- **Auto-block IP sementara**: setting `ai_agent_auto_block_ip` (default nonaktif) dan `ai_agent_auto_block_minutes` (default 60) memblokir IP dengan hit WAF berulang secara otomatis dengan masa berlaku terbatas.
+- **Proteksi CSRF**: endpoint berbasis cookie mewajibkan header `X-CSRF-Token` yang cocok dengan cookie `waf_csrf`; request dengan `Authorization: Bearer` dikecualikan. Token tersedia dari respons login dan `GET /api/auth/csrf`.
+- **Rate limit login**: maksimal 10 percobaan gagal per menit per IP sebelum dibalas 429.
+- **Batas per situs**: ukuran body maksimum, daftar method HTTP yang diizinkan, rate limit per menit, IP allow/deny khusus situs, halaman error kustom 403/429/503, dan timeout upstream per situs.
+- **Jadwal laporan berkala**: `ai_agent_report_schedule` (`daily`/`weekly`/`monthly`) berjalan terpisah dari interval pemantauan, dengan waktu terakhir tersimpan di `ai_agent_schedule_last`.
+- **Paginasi, pencarian, dan filter log**: `GET /api/logs` menerima `offset`, `domain`, `ip`, `severity`, dan `q`; respons menyertakan `total`. Ditambah UI filter, paginasi, dan tombol ekspor.
+- **Ekspor log**: `GET /api/logs/export?format=csv|json` mengunduh log sesuai filter aktif.
+- **Healthcheck & metrik**: endpoint publik `GET /healthz` dan `GET /metrics` (format teks Prometheus).
+- **Backup & restore database**: `GET /api/backup` mengunduh backup konsisten (VACUUM INTO) dan `POST /api/backup/restore` menampung file restore yang diterapkan saat layanan dimulai ulang; tersedia di halaman Pengaturan.
+- **Docker & CI**: `docker-compose.yml`, healthcheck pada `Dockerfile`, dan workflow GitHub Actions (build CSS, cek sintaks JS, `go test`, `go vet`, build binary).
+- **Font lokal**: UI memakai font sistem tanpa memuat Google Fonts sehingga bekerja offline.
+
+### Changed
+- Pengaturan agen (`ai_agent_*`) diterapkan ulang tanpa restart setiap kali settings diperbarui.
+
 ## [1.0.11] - 2026-12-28
 
 ### Added

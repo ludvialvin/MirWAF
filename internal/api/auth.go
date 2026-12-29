@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
@@ -83,24 +85,62 @@ func currentUser(r *http.Request) *Claims {
 	return c
 }
 
+// randomToken menghasilkan token acak hex dengan jumlah byte tertentu.
+func randomToken(n int) string {
+	if n <= 0 {
+		n = 16
+	}
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(buf)
+}
+
 // handleLogin memproses POST /api/login.
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		Code     string `json:"code"` // kode TOTP bila 2FA aktif
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "payload tidak valid")
 		return
 	}
+	ip := clientIPFromRequest(r)
+	if s.loginLimiter != nil && !s.loginLimiter.allow(ip) {
+		writeError(w, http.StatusTooManyRequests, "terlalu banyak percobaan login, coba lagi nanti")
+		return
+	}
 	u, err := s.store.GetUserByUsername(strings.TrimSpace(req.Username))
 	if err != nil {
+		if s.loginLimiter != nil {
+			s.loginLimiter.fail(ip)
+		}
 		writeError(w, http.StatusUnauthorized, "username atau password salah")
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)) != nil {
+		if s.loginLimiter != nil {
+			s.loginLimiter.fail(ip)
+		}
 		writeError(w, http.StatusUnauthorized, "username atau password salah")
 		return
+	}
+	// Verifikasi 2FA bila diaktifkan untuk pengguna ini.
+	if enabled, _ := s.store.GetSetting(totpEnabledKey(u.Username)); enabled == "true" {
+		secret, _ := s.store.GetSetting(totpSettingKey(u.Username))
+		if secret == "" || !verifyTOTP(secret, req.Code) {
+			if s.loginLimiter != nil {
+				s.loginLimiter.fail(ip)
+			}
+			writeError(w, http.StatusUnauthorized, "kode 2FA diperlukan atau salah")
+			return
+		}
+	}
+	if s.loginLimiter != nil {
+		s.loginLimiter.reset(ip)
 	}
 	token, err := signToken(s.cfg.JWTSecret, u, 24*time.Hour)
 	if err != nil {
@@ -112,8 +152,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Name: "waf_token", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: 86400,
 	})
+	// Cookie CSRF non-HttpOnly agar SPA bisa mengirimnya lewat header.
+	csrf := randomToken(24)
+	http.SetCookie(w, &http.Cookie{
+		Name: csrfCookieName, Value: csrf, Path: "/", HttpOnly: false, SameSite: http.SameSiteLaxMode,
+		MaxAge: 86400,
+	})
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"token": token,
+		"csrf":  csrf,
 		"user":  map[string]interface{}{"id": u.ID, "username": u.Username, "role": u.Role},
 	})
 }
@@ -121,7 +168,24 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // handleLogout menghapus cookie sesi.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "waf_token", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	http.SetCookie(w, &http.Cookie{Name: csrfCookieName, Value: "", Path: "/", MaxAge: -1})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// handleCSRFToken mengembalikan token CSRF sesi (dibuat bila belum ada).
+func (s *Server) handleCSRFToken(w http.ResponseWriter, r *http.Request) {
+	csrf := ""
+	if c, err := r.Cookie(csrfCookieName); err == nil {
+		csrf = c.Value
+	}
+	if csrf == "" {
+		csrf = randomToken(24)
+		http.SetCookie(w, &http.Cookie{
+			Name: csrfCookieName, Value: csrf, Path: "/", HttpOnly: false, SameSite: http.SameSiteLaxMode,
+			MaxAge: 86400,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"csrf": csrf})
 }
 
 // handleMe mengembalikan profil pengguna login.

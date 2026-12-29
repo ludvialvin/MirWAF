@@ -137,12 +137,14 @@
     async login(username, password) {
       const res = await Api.post("/api/login", { username, password });
       Api.setToken(res.token);
+      Api.setCSRF(res.csrf || "");
       this.state.user = res.user;
       this.showApp();
     },
     logout() {
       Api.post("/api/logout").catch(() => {});
       Api.setToken("");
+      Api.setCSRF("");
       this.state.user = null;
       this.showLogin();
     },

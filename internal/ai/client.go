@@ -4,6 +4,7 @@
 package ai
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -85,6 +86,12 @@ func (c *Client) ChatMessages(ctx context.Context, messages []Message, maxTokens
 	if maxTokens <= 0 {
 		maxTokens = 1200
 	}
+	switch providerKind(c.provider) {
+	case "anthropic":
+		return c.chatAnthropic(ctx, messages, maxTokens)
+	case "gemini":
+		return c.chatGemini(ctx, messages, maxTokens)
+	}
 	modelName := c.provider.Model
 	if modelName == "" {
 		modelName = "gpt-4o-mini"
@@ -144,4 +151,89 @@ func (c *Client) ChatMessages(ctx context.Context, messages []Message, maxTokens
 // TestConnection menguji provider dengan prompt singkat.
 func (c *Client) TestConnection(ctx context.Context) (string, error) {
 	return c.Chat(ctx, "You are a connectivity test. Reply with the single word: OK", "ping")
+}
+
+// ChatStream mengirim percakapan dan memanggil onDelta untuk setiap potongan
+// teks (streaming). Bila provider tidak mendukung streaming atau gagal, fungsi
+// mengembalikan error (pemanggil dapat fallback ke ChatMessages).
+func (c *Client) ChatStream(ctx context.Context, messages []Message, maxTokens int, onDelta func(string)) (string, error) {
+	if len(messages) == 0 {
+		return "", errors.New("percakapan kosong")
+	}
+	if maxTokens <= 0 {
+		maxTokens = 1200
+	}
+	modelName := c.provider.Model
+	if modelName == "" {
+		modelName = "gpt-4o-mini"
+	}
+	reqBody := map[string]interface{}{
+		"model":       modelName,
+		"messages":    messages,
+		"temperature": 0.2,
+		"max_tokens":  maxTokens,
+		"stream":      true,
+	}
+	b, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(b))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if c.provider.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.provider.APIKey)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("gagal menghubungi provider AI: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return "", fmt.Errorf("provider AI HTTP %d: %s", resp.StatusCode, string(raw))
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	var full strings.Builder
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "[DONE]" {
+			break
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &chunk) != nil {
+			continue
+		}
+		if len(chunk.Choices) > 0 {
+			delta := chunk.Choices[0].Delta.Content
+			if delta != "" {
+				full.WriteString(delta)
+				if onDelta != nil {
+					onDelta(delta)
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	out := strings.TrimSpace(full.String())
+	if out == "" {
+		return "", errors.New("provider AI mengembalikan jawaban kosong")
+	}
+	return out, nil
 }

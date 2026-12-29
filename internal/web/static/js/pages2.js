@@ -403,6 +403,7 @@
             <td>
               <div class="flex flex-wrap gap-1">
                 <button class="btn-secondary btn-xs" data-report-view="${rp.id}">${h(t("View"))}</button>
+                <button class="btn-secondary btn-xs" data-report-pdf="${rp.id}">${h(t("PDF"))}</button>
                 <button class="btn-danger btn-xs" data-report-del="${rp.id}">${h(t("Delete"))}</button>
               </div>
             </td>
@@ -503,7 +504,35 @@
                   <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Interval"))}</span><span class="text-slate-200">${h(t("{n} seconds", { n: agentStatus.interval || "-" }))}</span></div>
                   <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Retention"))}</span><span class="text-slate-200">${h(t("{n} days", { n: agentStatus.retention_days || 90 }))}</span></div>
                   <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Last run"))}</span><span class="text-slate-200">${agentStatus.last_run ? h(fmtTime(agentStatus.last_run)) : "-"}</span></div>
+                  <div class="flex items-center justify-between"><span class="text-slate-400">${h(t("Report schedule"))}</span><span class="text-slate-200">${h(agentStatus.report_schedule || t("off"))}</span></div>
                   ${agentStatus.last_error ? `<div class="rounded-lg bg-rose-500/10 px-3 py-2 text-xs text-rose-300">${h(agentStatus.last_error)}</div>` : ""}
+                  <div class="grid grid-cols-2 gap-2 pt-1">
+                    <select id="agent-schedule" class="select">
+                      <option value="">${h(t("Report schedule: off"))}</option>
+                      <option value="daily" ${agentStatus.report_schedule === "daily" ? "selected" : ""}>${h(t("daily"))}</option>
+                      <option value="weekly" ${agentStatus.report_schedule === "weekly" ? "selected" : ""}>${h(t("weekly"))}</option>
+                      <option value="monthly" ${agentStatus.report_schedule === "monthly" ? "selected" : ""}>${h(t("monthly"))}</option>
+                    </select>
+                    <button id="agent-schedule-save" type="button" class="btn-secondary btn-xs">${h(t("Save schedule"))}</button>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="text-[11px] text-slate-500">${h(t("Interval (seconds)"))}</label>
+                      <input id="agent-interval" type="number" min="30" step="1" class="input" value="${h(agentStatus.interval || 300)}" />
+                    </div>
+                    <div>
+                      <label class="text-[11px] text-slate-500">${h(t("Retention (days)"))}</label>
+                      <input id="agent-retention" type="number" min="1" step="1" class="input" value="${h(agentStatus.retention_days || 90)}" />
+                    </div>
+                  </div>
+                  <button id="agent-config-save" type="button" class="btn-secondary btn-xs">${h(t("Save agent settings"))}</button>
+                  <label class="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/40 px-3 py-2.5">
+                    <span>
+                      <span class="block font-medium text-slate-200">${h(t("Auto-block IP temporarily"))}</span>
+                      <span class="block text-[11px] text-slate-500">${h(t("Block IPs with repeated WAF hits automatically for a limited time."))}</span>
+                    </span>
+                    <input id="agent-autoblock" type="checkbox" ${agentStatus.auto_block_ip ? "checked" : ""} />
+                  </label>
                   <p class="text-[11px] text-slate-500">${h(t("The agent periodically evaluates WAF metrics, device and backend health, certificates and rule activity to generate reports and actionable proposals. Reports are kept for 90 days. Proposed actions are never applied automatically without your approval."))}</p>
                 </div>
               </div>
@@ -588,6 +617,41 @@
         };
 
         const runReport = root.querySelector("#run-report");
+        const scheduleSave = root.querySelector("#agent-schedule-save");
+        if (scheduleSave) scheduleSave.onclick = async () => {
+          const sel = root.querySelector("#agent-schedule");
+          try {
+            await Api.put("/api/settings", { ai_agent_report_schedule: sel.value });
+            toast(t("Schedule saved"), "success");
+            load();
+          } catch (e) { toast(I18n.serverMessage(e.message), "error"); }
+        };
+        const autoBlock = root.querySelector("#agent-autoblock");
+        const configSave = root.querySelector("#agent-config-save");
+        if (configSave) configSave.onclick = async () => {
+          const interval = Number(root.querySelector("#agent-interval").value);
+          const retention = Number(root.querySelector("#agent-retention").value);
+          if (!interval || interval < 30) { toast(t("Interval must be at least 30 seconds"), "warn"); return; }
+          if (!retention || retention < 1) { toast(t("Retention must be at least 1 day"), "warn"); return; }
+          try {
+            await Api.put("/api/settings", {
+              ai_agent_interval: String(interval),
+              ai_agent_retention_days: String(retention),
+            });
+            toast(t("Agent settings saved"), "success");
+            load();
+          } catch (e) { toast(I18n.serverMessage(e.message), "error"); }
+        };
+        if (autoBlock) autoBlock.onchange = async () => {
+          try {
+            await Api.put("/api/settings", { ai_agent_auto_block_ip: autoBlock.checked ? "true" : "false" });
+            toast(autoBlock.checked ? t("Auto-block IP enabled") : t("Auto-block IP disabled"), "success");
+            load();
+          } catch (e) {
+            autoBlock.checked = !autoBlock.checked;
+            toast(I18n.serverMessage(e.message), "error");
+          }
+        };
         if (runReport) runReport.onclick = async () => {
           runReport.disabled = true;
           const label = runReport.textContent;
@@ -622,6 +686,24 @@
             if (!(await confirm(t("Delete this report?")))) return;
             try { await Api.del(`/api/reports/${btn.dataset.reportDel}`); toast(t("Report deleted"), "success"); load(); }
             catch (e) { toast(I18n.serverMessage(e.message), "error"); }
+          };
+        });
+
+        root.querySelectorAll("[data-report-pdf]").forEach((btn) => {
+          btn.onclick = () => {
+            const token = Api.token();
+            const url = `/api/reports/${btn.dataset.reportPdf}/pdf`;
+            // Unduh via fetch agar Authorization header terkirim.
+            fetch(url, { headers: token ? { Authorization: "Bearer " + token } : {}, credentials: "same-origin" })
+              .then((res) => { if (!res.ok) throw new Error("HTTP " + res.status); return res.blob(); })
+              .then((blob) => {
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = `mirwaf-report-${btn.dataset.reportPdf}.pdf`;
+                document.body.appendChild(a); a.click(); a.remove();
+                URL.revokeObjectURL(a.href);
+              })
+              .catch((e) => toast(I18n.serverMessage(e.message), "error"));
           };
         });
 
@@ -858,6 +940,19 @@
               </form>
             </div>
           </div>
+          <div class="card xl:col-span-2">
+            <div class="card-header"><span class="card-title">${h(t("Backup & Restore"))}</span></div>
+            <div class="card-body space-y-3">
+              <p class="text-xs text-slate-400">${h(t("Download a consistent copy of the SQLite database, or upload a backup to restore it. A restore is applied when the service restarts."))}</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="db-backup" type="button" class="btn-primary btn-xs">${h(t("Download Backup"))}</button>
+              </div>
+              <form id="db-restore" class="flex flex-wrap items-center gap-2">
+                <input id="db-file" type="file" accept=".db,.sqlite,application/octet-stream" class="text-xs text-slate-300" />
+                <button type="submit" class="btn-secondary btn-xs">${h(t("Upload Restore"))}</button>
+              </form>
+            </div>
+          </div>
         </div>`;
 
       // Tema: "system" | "dark" | "light"
@@ -930,6 +1025,45 @@
           toast(t("Password updated successfully"), "success");
           root.querySelector("#pw-form").reset();
         } catch (err) { toast(I18n.serverMessage(err.message), "error"); }
+      };
+      const backupBtn = root.querySelector("#db-backup");
+      if (backupBtn) backupBtn.onclick = async () => {
+        backupBtn.disabled = true;
+        try {
+          const token = Api.token();
+          const res = await fetch("/api/backup", { headers: token ? { Authorization: "Bearer " + token } : {}, credentials: "same-origin" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = "mirwaf-backup.db";
+          document.body.appendChild(a); a.click(); a.remove();
+          URL.revokeObjectURL(url);
+          toast(t("Backup downloaded"), "success");
+        } catch (err) {
+          toast(I18n.serverMessage(err.message), "error");
+        } finally { backupBtn.disabled = false; }
+      };
+      const restoreForm = root.querySelector("#db-restore");
+      if (restoreForm) restoreForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const fileInput = root.querySelector("#db-file");
+        if (!fileInput.files || !fileInput.files[0]) { toast(t("Choose a backup file first"), "warn"); return; }
+        if (!(await confirm(t("Restore will replace the database when the service restarts. Continue?")))) return;
+        const fd = new FormData();
+        fd.append("file", fileInput.files[0]);
+        try {
+          const token = Api.token();
+          const headers = token ? { Authorization: "Bearer " + token } : {};
+          if (!token && Api.csrf()) headers["X-CSRF-Token"] = Api.csrf();
+          const res = await fetch("/api/backup/restore", { method: "POST", body: fd, headers, credentials: "same-origin" });
+          let data = {}; try { data = await res.json(); } catch (err) {}
+          if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+          toast(t("Backup uploaded. Restart the service to apply it."), "success");
+          restoreForm.reset();
+        } catch (err) {
+          toast(I18n.serverMessage(err.message), "error");
+        }
       };
     },
   });
@@ -1366,6 +1500,47 @@
                       <textarea id="sec-csp" class="textarea font-mono" rows="2" placeholder="default-src 'self'">${h(state.security.csp || "")}</textarea>
                       <p class="mt-1 text-[11px] text-slate-500">${h(t("CSP value sent as the Content-Security-Policy header; leave blank to disable."))}</p>
                     </div>
+                    <div>
+                      <label class="label">${h(t("Max request body size (bytes, optional)"))}</label>
+                      <input id="sec-max-body" type="number" min="0" step="1" class="input" value="${h(state.security.max_body_bytes || "")}" placeholder="1048576" />
+                      <p class="mt-1 text-[11px] text-slate-500">${h(t("Requests with a larger body are rejected with 413. Leave 0 or blank for no per-site limit."))}</p>
+                    </div>
+                    <div>
+                      <label class="label">${h(t("Allowed HTTP methods (optional)"))}</label>
+                      <input id="sec-methods" class="input font-mono" value="${h(state.security.allowed_methods || "")}" placeholder="GET,POST,PUT,DELETE" />
+                      <p class="mt-1 text-[11px] text-slate-500">${h(t("Comma-separated list. Leave blank to allow all methods."))}</p>
+                    </div>
+                    <div>
+                      <label class="label">${h(t("Rate limit per minute (optional)"))}</label>
+                      <input id="sec-rate" type="number" min="0" step="1" class="input" value="${h(state.security.rate_limit_per_minute || "")}" placeholder="120" />
+                      <p class="mt-1 text-[11px] text-slate-500">${h(t("Per-site request limit per minute per IP. Leave 0 or blank for the global limit."))}</p>
+                    </div>
+                    <div>
+                      <label class="label">${h(t("Upstream timeout (seconds, optional)"))}</label>
+                      <input id="sec-timeout" type="number" min="0" step="1" class="input" value="${h(state.security.upstream_timeout_seconds || "")}" placeholder="30" />
+                    </div>
+                    <div>
+                      <label class="label">${h(t("Blocked IPs (optional)"))}</label>
+                      <input id="sec-blocked-ips" class="input font-mono" value="${h(state.security.blocked_ips || "")}" placeholder="203.0.113.0/24, 198.51.100.7" />
+                      <p class="mt-1 text-[11px] text-slate-500">${h(t("Comma-separated IPs or CIDR ranges blocked only for this site."))}</p>
+                    </div>
+                    <div>
+                      <label class="label">${h(t("Allowed IPs (optional)"))}</label>
+                      <input id="sec-allowed-ips" class="input font-mono" value="${h(state.security.allowed_ips || "")}" placeholder="10.0.0.0/8" />
+                      <p class="mt-1 text-[11px] text-slate-500">${h(t("Comma-separated IPs or CIDR ranges allowed through the WAF for this site."))}</p>
+                    </div>
+                    <div class="lg:col-span-2">
+                      <label class="label">${h(t("Custom 403 page (HTML, optional)"))}</label>
+                      <textarea id="sec-page403" class="textarea font-mono" rows="2">${h(state.security.error_page_403 || "")}</textarea>
+                    </div>
+                    <div class="lg:col-span-2">
+                      <label class="label">${h(t("Custom 429 page (HTML, optional)"))}</label>
+                      <textarea id="sec-page429" class="textarea font-mono" rows="2">${h(state.security.error_page_429 || "")}</textarea>
+                    </div>
+                    <div class="lg:col-span-2">
+                      <label class="label">${h(t("Custom 503 page (HTML, optional)"))}</label>
+                      <textarea id="sec-page503" class="textarea font-mono" rows="2">${h(state.security.error_page_503 || "")}</textarea>
+                    </div>
                     <div class="lg:col-span-2"><button type="submit" class="btn-primary btn-xs">${h(t("Save Security Settings"))}</button></div>
                   </form>
                 </div>
@@ -1540,6 +1715,15 @@
             hsts: root.querySelector("#sec-hsts").checked,
             maintenance_mode: root.querySelector("#sec-maint").checked,
             csp: root.querySelector("#sec-csp").value.trim(),
+            max_body_bytes: Number(root.querySelector("#sec-max-body").value) || 0,
+            allowed_methods: root.querySelector("#sec-methods").value.trim(),
+            rate_limit_per_minute: Number(root.querySelector("#sec-rate").value) || 0,
+            upstream_timeout_seconds: Number(root.querySelector("#sec-timeout").value) || 0,
+            blocked_ips: root.querySelector("#sec-blocked-ips").value.trim(),
+            allowed_ips: root.querySelector("#sec-allowed-ips").value.trim(),
+            error_page_403: root.querySelector("#sec-page403").value,
+            error_page_429: root.querySelector("#sec-page429").value,
+            error_page_503: root.querySelector("#sec-page503").value,
           };
           try {
             const res = await Api.put(`/api/sites/${siteId}/security`, payload);

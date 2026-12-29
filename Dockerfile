@@ -29,4 +29,6 @@ ENV WAF_DATA_DIR=/data \
     WAF_HTTPS_ADDR=:8443
 EXPOSE 8080 8081 8443
 VOLUME ["/data"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1
 ENTRYPOINT ["mirwaf"]

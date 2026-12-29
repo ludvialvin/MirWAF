@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install UI dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build CSS
+        run: npm run build:css
+      - name: JS syntax check
+        run: for f in internal/web/static/js/*.js; do node --check "$f"; done
+      - name: Go test
+        run: go test ./...
+      - name: Go vet
+        run: go vet ./...
+      - name: Build binary
+        run: go build -o mirwaf ./cmd/mirwaf

@@ -215,6 +215,10 @@ func (s *Server) executeAgentAction(action *model.AgentAction) (string, error) {
 			return "", fmt.Errorf("parameter ip kosong")
 		}
 		rule := &model.IPRule{IP: strings.TrimSpace(ip), ListType: "block", Reason: "AI agent: " + action.Detail}
+		if v, ok := params["expires_in_minutes"].(float64); ok && v > 0 {
+			exp := time.Now().UTC().Add(time.Duration(v) * time.Minute)
+			rule.ExpiresAt = &exp
+		}
 		if err := s.store.AddIPRule(rule); err != nil {
 			return "", fmt.Errorf("gagal menambah IP rule: %w", err)
 		}

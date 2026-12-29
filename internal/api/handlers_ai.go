@@ -368,5 +368,9 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Terapkan setting agen tanpa menunggu restart.
+	if s.agent != nil {
+		s.agent.ReloadSettings()
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,9 @@ type Engine struct {
 	ipList       struct {
 		block map[string]time.Time // ip -> expires (zero = permanent)
 		allow map[string]bool
+		// CIDR yang diblokir atau diizinkan (prefix -> expires/allow).
+		blockNets []cidrEntry
+		allowNets []cidrEntry
 	}
 
 	// rate limiting sliding window: key = ip -> timestamps
@@ -49,6 +53,12 @@ type Engine struct {
 	rlWindow time.Duration
 
 	defaultMode string
+}
+
+// cidrEntry menyimpan satu prefiks CIDR beserta masa berlakunya.
+type cidrEntry struct {
+	net *net.IPNet
+	exp time.Time
 }
 
 type compiledRule struct {
@@ -108,9 +118,23 @@ func (e *Engine) ReloadIPRules() error {
 	}
 	block := map[string]time.Time{}
 	allow := map[string]bool{}
+	var blockNets, allowNets []cidrEntry
 	now := time.Now()
 	for _, r := range list {
 		if r.ExpiresAt != nil && r.ExpiresAt.Before(now) {
+			continue
+		}
+		// Entri berbentuk CIDR (mis. 203.0.113.0/24) dipisahkan.
+		if _, ipnet, cerr := net.ParseCIDR(strings.TrimSpace(r.IP)); cerr == nil {
+			exp := time.Time{}
+			if r.ExpiresAt != nil {
+				exp = *r.ExpiresAt
+			}
+			if r.ListType == "allow" {
+				allowNets = append(allowNets, cidrEntry{net: ipnet, exp: exp})
+			} else {
+				blockNets = append(blockNets, cidrEntry{net: ipnet, exp: exp})
+			}
 			continue
 		}
 		if r.ListType == "allow" {
@@ -126,6 +150,8 @@ func (e *Engine) ReloadIPRules() error {
 	e.mu.Lock()
 	e.ipList.block = block
 	e.ipList.allow = allow
+	e.ipList.blockNets = blockNets
+	e.ipList.allowNets = allowNets
 	e.mu.Unlock()
 	return nil
 }
@@ -145,12 +171,28 @@ func (e *Engine) SetRateLimit(limit int, window time.Duration) {
 func (e *Engine) ipStatus(ip string) (blocked bool, allowed bool) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	parsed := net.ParseIP(ip)
+	// Allow list dievaluasi lebih dulu (termasuk CIDR allow).
 	if e.ipList.allow[ip] {
 		return false, true
+	}
+	if parsed != nil {
+		for _, c := range e.ipList.allowNets {
+			if c.net.Contains(parsed) && (c.exp.IsZero() || time.Now().Before(c.exp)) {
+				return false, true
+			}
+		}
 	}
 	if exp, ok := e.ipList.block[ip]; ok {
 		if exp.IsZero() || time.Now().Before(exp) {
 			return true, false
+		}
+	}
+	if parsed != nil {
+		for _, c := range e.ipList.blockNets {
+			if c.net.Contains(parsed) && (c.exp.IsZero() || time.Now().Before(c.exp)) {
+				return true, false
+			}
 		}
 	}
 	return false, false
@@ -158,12 +200,25 @@ func (e *Engine) ipStatus(ip string) (blocked bool, allowed bool) {
 
 // CheckRateLimit mengembalikan true jika request melebihi ambang.
 func (e *Engine) CheckRateLimit(ip string) bool {
+	return e.checkRateLimitKey(ip, e.rlLimit)
+}
+
+// CheckSiteRateLimit menerapkan ambang rate limit khusus situs untuk IP
+// tertentu. limit <= 0 berarti memakai ambang global.
+func (e *Engine) CheckSiteRateLimit(siteID int64, ip string, limit int) bool {
+	if limit <= 0 {
+		return false
+	}
+	return e.checkRateLimitKey("site:"+itoa64(siteID)+":"+ip, limit)
+}
+
+func (e *Engine) checkRateLimitKey(key string, limit int) bool {
 	e.rlMu.Lock()
 	defer e.rlMu.Unlock()
 	now := time.Now()
 	window := e.rlWindow
 	cutoff := now.Add(-window)
-	hits := e.rlHits[ip]
+	hits := e.rlHits[key]
 	kept := hits[:0]
 	for _, t := range hits {
 		if t.After(cutoff) {
@@ -171,11 +226,18 @@ func (e *Engine) CheckRateLimit(ip string) bool {
 		}
 	}
 	kept = append(kept, now)
-	e.rlHits[ip] = kept
+	e.rlHits[key] = kept
 	if len(e.rlHits) > 50000 {
 		e.cleanupRL(now)
 	}
-	return len(kept) > e.rlLimit
+	if limit <= 0 {
+		limit = e.rlLimit
+	}
+	return len(kept) > limit
+}
+
+func itoa64(v int64) string {
+	return strconv.FormatInt(v, 10)
 }
 
 func (e *Engine) cleanupRL(now time.Time) {
@@ -305,6 +367,11 @@ func buildTargets(r *http.Request, body string) map[string]string {
 	decQ, _ := url.QueryUnescape(q)
 	decPath, _ := url.PathUnescape(path)
 	decBody, _ := url.QueryUnescape(body)
+	// Multipart/form-data: ekstrak nilai field dan nama file agar payload
+	// tidak lolos karena terbungkus boundary.
+	decBody += " " + extractMultipartPayload(body)
+	// JSON nested: ratakan nilai string/objek bersarang menjadi payload datar.
+	decBody += " " + flattenJSONPayload(body)
 	// Normalisasi tambahan: hapus komentar SQL dan spasi ganda.
 	normQ := normalizePayload(decQ)
 	normBody := normalizePayload(decBody)

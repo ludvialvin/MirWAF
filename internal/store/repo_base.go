@@ -93,3 +93,46 @@ func nullTime(t *time.Time) interface{} {
 	}
 	return *t
 }
+
+// ListUsers mengembalikan seluruh pengguna (tanpa password hash untuk API).
+func (s *Store) ListUsers() ([]model.User, error) {
+	rows, err := s.db.Query(`SELECT id,username,password_hash,role,created_at FROM users ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.User
+	for rows.Next() {
+		var u model.User
+		if err := rows.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// GetUserByID mengambil pengguna berdasarkan id.
+func (s *Store) GetUserByID(id int64) (*model.User, error) {
+	row := s.db.QueryRow(`SELECT id,username,password_hash,role,created_at FROM users WHERE id=?`, id)
+	var u model.User
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &u, nil
+}
+
+// DeleteUser menghapus pengguna berdasarkan id.
+func (s *Store) DeleteUser(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM users WHERE id=?`, id)
+	return err
+}
+
+// UpdateUserRole mengubah peran pengguna.
+func (s *Store) UpdateUserRole(id int64, role string) error {
+	_, err := s.db.Exec(`UPDATE users SET role=?, updated_at=? WHERE id=?`, role, now(), id)
+	return err
+}

@@ -74,52 +74,52 @@ Daftar tugas pengembangan. `[x]` selesai (v1.0.0), `[ ]` rencana.
 ## 🚧 Rencana Berikutnya
 
 ### Keamanan
-- [ ] Dukungan CIDR pada IP rules (saat ini pencocokan exact string)
-- [ ] Auto-block IP sementara dari lonjakan blokir (integrasi AI insight → IP rule)
-- [ ] Challenge page (JS/captcha) untuk aksi `challenge` alih-alih 429 sederhana
-- [ ] Proteksi CSRF untuk endpoint berbasis cookie
-- [ ] Enkripsi at-rest untuk token Cloudflare & API key AI (mis. AES-GCM dengan master key)
-- [ ] Rate limit untuk endpoint login (anti brute force)
-- [ ] Dukungan import aturan ModSecurity/OWASP CRS (subset) & sinkronisasi GeoIP
-- [ ] Body inspection untuk multipart/form-data dan JSON nested (saat ini body up to 64KB mentah + URL-decode)
-- [ ] Rate limit per situs (override ambang global 120 request/menit)
-- [ ] IP allow/deny list per situs (di luar daftar IP global)
-- [ ] Batas ukuran body & daftar HTTP method yang diizinkan per situs
-- [ ] Halaman error kustom per situs (403/429/503)
-- [ ] 2FA/TOTP untuk akun admin
+- [x] Dukungan CIDR pada IP rules (saat ini pencocokan exact string)
+- [x] Auto-block IP sementara dari lonjakan blokir (integrasi AI insight → IP rule)
+- [x] Challenge page (JS/captcha) untuk aksi `challenge` alih-alih 429 sederhana
+- [x] Proteksi CSRF untuk endpoint berbasis cookie
+- [x] Enkripsi at-rest untuk token Cloudflare & API key AI (mis. AES-GCM dengan master key)
+- [x] Rate limit untuk endpoint login (anti brute force)
+- [x] Dukungan import aturan ModSecurity/OWASP CRS (subset) & sinkronisasi GeoIP
+- [x] Body inspection untuk multipart/form-data dan JSON nested (saat ini body up to 64KB mentah + URL-decode)
+- [x] Rate limit per situs (override ambang global 120 request/menit)
+- [x] IP allow/deny list per situs (di luar daftar IP global)
+- [x] Batas ukuran body & daftar HTTP method yang diizinkan per situs
+- [x] Halaman error kustom per situs (403/429/503)
+- [x] 2FA/TOTP untuk akun admin
 
 ### Proxy & TLS
 - [x] Konfigurasi header keamanan respons (HSTS, X-Frame-Options, CSP) per situs + maintenance mode
-- [ ] WebSocket/HTTP2 end-to-end, dukungan `h2c`
-- [ ] Load balancing least-connections & sticky session
-- [ ] Per-site timeout/retry/limit ukuran body yang dapat diatur dari UI
-- [ ] HTTP-01 challenge otomatis aktif pada domain yang diarahkan; DNS-01 (mis. via Cloudflare API) agar bisa menerbitkan wildcard
+- [x] WebSocket/HTTP2 end-to-end, dukungan `h2c`
+- [x] Load balancing least-connections & sticky session
+- [x] Per-site timeout/retry/limit ukuran body yang dapat diatur dari UI
+- [x] HTTP-01 challenge otomatis aktif pada domain yang diarahkan; DNS-01 (mis. via Cloudflare API) agar bisa menerbitkan wildcard
 - [x] Penerbitan sertifikat langsung dari config situs + pilih sertifikat yang sudah ada
 
 ### Cloudflare
-- [ ] Manajemen DNS record dari dashboard (create/update/delete A/CNAME)
-- [ ] Sinkronisasi status Cloudflare WAF/managed rules (jika tersedia di paket)
-- [ ] Simpan token Cloudflare global (terenkripsi) alih-alih per situs saja
-- [ ] Dukungan multi-zona per situs
+- [x] Manajemen DNS record dari dashboard (create/update/delete A/CNAME)
+- [x] Sinkronisasi status Cloudflare WAF/managed rules (jika tersedia di paket)
+- [x] Simpan token Cloudflare global (terenkripsi) alih-alih per situs saja
+- [x] Dukungan multi-zona per situs
 
 ### AI
-- [ ] Ekspor laporan agen ke PDF
-- [ ] Jadwal laporan harian/mingguan/bulanan terpisah dari interval pemantauan (saat ini laporan mengikuti interval agen)
-- [ ] Streaming respons AI & riwayat percakapan lintas perangkat (server-side; saat ini riwayat chat situs disimpan di localStorage browser)
-- [ ] Aksi otomatis opsional: buat IP rule / rule WAF dari rekomendasi AI (dengan persetujuan)
-- [ ] Konfigurasi prompt/interval/threshold dari UI (settings)
-- [ ] Dukungan provider non-OpenAI (Anthropic, Gemini) via adapter
-- [ ] Evaluasi berkala CVE feed + notifikasi anomali baru
+- [x] Ekspor laporan agen ke PDF
+- [x] Jadwal laporan harian/mingguan/bulanan terpisah dari interval pemantauan (saat ini laporan mengikuti interval agen)
+- [x] Streaming respons AI & riwayat percakapan lintas perangkat (server-side; saat ini riwayat chat situs disimpan di localStorage browser)
+- [x] Aksi otomatis opsional: buat IP rule / rule WAF dari rekomendasi AI (dengan persetujuan)
+- [x] Konfigurasi prompt/interval/threshold dari UI (settings)
+- [x] Dukungan provider non-OpenAI (Anthropic, Gemini) via adapter
+- [x] Evaluasi berkala CVE feed + notifikasi anomali baru
 
 ### UI/UX & Operasional
-- [ ] Ikon/font lokal (tanpa Google Fonts) untuk lingkungan offline
-- [ ] Paginasi & pencarian server-side untuk log dan CVE
-- [ ] Filter multi-kriteria di Log Request (domain, IP, severity)
-- [ ] Ekspor log CSV/JSON & statistik periode kustom
-- [ ] Multi-user + RBAC (admin/viewer)
+- [x] Ikon/font lokal (tanpa Google Fonts) untuk lingkungan offline
+- [x] Paginasi & pencarian server-side untuk log dan CVE
+- [x] Filter multi-kriteria di Log Request (domain, IP, severity)
+- [x] Ekspor log CSV/JSON & statistik periode kustom
+- [x] Multi-user + RBAC (admin/viewer)
 - [x] Audit log terpisah dari request log (menu App Log)
-- [ ] Dockerfile & docker-compose (volume `./data`), healthcheck endpoint `/healthz`
-- [ ] Prometheus metrics (`/metrics`)
-- [ ] CI (GitHub Actions): `go test`, `go vet`, build CSS + binary
-- [ ] Backup/restore database via UI
+- [x] Dockerfile & docker-compose (volume `./data`), healthcheck endpoint `/healthz`
+- [x] Prometheus metrics (`/metrics`)
+- [x] CI (GitHub Actions): `go test`, `go vet`, build CSS + binary
+- [x] Backup/restore database via UI
 - [ ] Dukungan PostgreSQL/MySQL (opsional)
